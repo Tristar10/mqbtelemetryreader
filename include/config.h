@@ -5,6 +5,13 @@
 //   OBD pin 6  -> CANHA
 //   OBD pin 14 -> CANLA
 //   OBD pin 4/5 -> GND
+// Tap mode.
+//   0 = powertrain CAN tap: TWAI runs listen-only, so the board never transmits
+//       or ACKs, and every transmitting feature (UDS probe, self-test) is
+//       compiled out. Safe on the car's powertrain bus.
+//   1 = OBD port UDS polling (transmits requests to the engine ECU).
+#define ENABLE_OBD_POLLING 0
+
 #define OBD_CAN_TX_PIN 7
 #define OBD_CAN_RX_PIN 6
 

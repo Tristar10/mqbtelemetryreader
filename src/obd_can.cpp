@@ -9,7 +9,7 @@ static bool g_ready = false;
 
 static bool installDriver(twai_mode_t mode) {
   twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT((gpio_num_t)OBD_CAN_TX_PIN, (gpio_num_t)OBD_CAN_RX_PIN, mode);
-  g.rx_queue_len = 64;
+  g.rx_queue_len = 256;
   g.tx_queue_len = 16;
   twai_timing_config_t t = TWAI_TIMING_CONFIG_500KBITS();
   twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
@@ -30,7 +30,7 @@ static void uninstallDriver() {
 }
 
 bool obdCanInit() {
-  g_ready = installDriver(TWAI_MODE_NORMAL);
+  g_ready = installDriver(ENABLE_OBD_POLLING ? TWAI_MODE_NORMAL : TWAI_MODE_LISTEN_ONLY);
   return g_ready;
 }
 
@@ -161,6 +161,12 @@ static void drainRx() {
 }
 
 static bool sendFrame(const uint8_t* data, uint8_t len) {
+#if !ENABLE_OBD_POLLING
+  // Powertrain tap build: never transmit, even if called by mistake.
+  (void)data;
+  (void)len;
+  return false;
+#endif
   twai_message_t m = {};
   m.identifier = ECU_REQUEST_ID;
   m.data_length_code = 8;
@@ -330,6 +336,14 @@ bool isotpRequest(const uint8_t* req, uint16_t reqLen, isotp_result_t& out, uint
   out.error = nullptr;
   out.len = 0;
   out.elapsedMs = 0;
+
+#if !ENABLE_OBD_POLLING
+  (void)req;
+  (void)reqLen;
+  (void)timeoutMs;
+  out.error = "obd_polling_disabled";
+  return false;
+#endif
 
   if (!g_ready) {
     out.error = "can_not_ready";

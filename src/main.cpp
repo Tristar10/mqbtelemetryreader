@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "obd_can.h"
+#include "pt_listen.h"
 #include "selftest.h"
 #include "simos.h"
 #include "version.h"
@@ -30,16 +31,28 @@ pre{white-space:pre-wrap;word-break:break-all;background:#1c1c1c;padding:8px;bor
 <script>
 const $=id=>document.getElementById(id);
 let timer=null;
-fetch('/api/status').then(r=>r.json()).then(j=>{$('ver').textContent='v'+j.version});
+let pt=false;
+fetch('/api/status').then(r=>r.json()).then(j=>{
+  $('ver').textContent='v'+j.version+(j.mode==='pt'?' - powertrain tap (listen-only)':' - OBD polling');
+  pt=j.mode==='pt';
+  if(pt){$('probe').style.display='none';$('selftest').style.display='none';}
+});
 const units={rpm:'rpm',timing:'deg',map:'kPa',ambient:'kPa',torque:'Nm',pedal:'%',iat:'C',boost_kpa:'kPa',boost_psi:'psi'};
 async function tick(){
   try{
-    const j=await (await fetch('/api/read')).json();
-    $('status').textContent=(j.ok?'OK':'Error: '+(j.error||j.nrc))+' - '+j.ms+' ms';
-    if(j.values){$('values').innerHTML=Object.entries(j.values).map(([k,v])=>
-      `<tr><td>${k}</td><td>${v.toFixed(2)} ${units[k]||''}</td></tr>`).join('');}
+    if(pt){
+      const j=await (await fetch('/api/live')).json();
+      $('status').textContent='Frames received: '+j.frames;
+      $('values').innerHTML=Object.entries(j.values).map(([k,v])=>
+        `<tr><td>${k}</td><td>${v.toFixed(2)}</td><td class="muted">${j.ageMs[k]} ms ago</td></tr>`).join('');
+    }else{
+      const j=await (await fetch('/api/read')).json();
+      $('status').textContent=(j.ok?'OK':'Error: '+(j.error||j.nrc))+' - '+j.ms+' ms';
+      if(j.values){$('values').innerHTML=Object.entries(j.values).map(([k,v])=>
+        `<tr><td>${k}</td><td>${v.toFixed(2)} ${units[k]||''}</td></tr>`).join('');}
+    }
   }catch(e){$('status').textContent='Request failed';}
-  if(timer)timer=setTimeout(tick,100);
+  if(timer)timer=setTimeout(tick,pt?200:100);
 }
 $('live').onclick=()=>{if(timer){clearTimeout(timer);timer=null;$('live').textContent='Start live';}
   else{timer=setTimeout(tick,0);$('live').textContent='Stop live';}};
@@ -73,10 +86,18 @@ static void handleStatus() {
   JsonDocument doc;
   doc["version"] = MTR_VERSION;
   doc["uptimeMs"] = millis();
+  doc["mode"] = ENABLE_OBD_POLLING ? "obd" : "pt";
   obdCanWriteStatusJson(doc["can"].to<JsonObject>());
   sendJson(doc);
 }
 
+static void handleLive() {
+  JsonDocument doc;
+  ptWriteLiveJson(doc.to<JsonObject>());
+  sendJson(doc);
+}
+
+#if ENABLE_OBD_POLLING
 static void handleRead() {
   JsonDocument doc;
   simosReadLive(doc.to<JsonObject>());
@@ -108,6 +129,8 @@ static void handleSelftest() {
   sendJson(doc);
 }
 
+#endif  // ENABLE_OBD_POLLING
+
 static void handleSniff() {
   uint32_t seconds = 15;
   if (server.hasArg("s")) {
@@ -116,7 +139,11 @@ static void handleSniff() {
   JsonDocument doc;
   JsonObject root = doc.to<JsonObject>();
   root["version"] = MTR_VERSION;
+#if ENABLE_OBD_POLLING
   obdCanSniff(seconds * 1000, root);
+#else
+  ptSniff(seconds * 1000, root);
+#endif
   sendJson(doc);
 }
 
@@ -126,12 +153,16 @@ void setup() {
   Serial.printf("\nMQB Telemetry Reader v%s\n", MTR_VERSION);
 
   if (obdCanInit()) {
-    Serial.println("OBD CAN started (500 kbit/s)");
+    Serial.println(ENABLE_OBD_POLLING ? "CAN started: OBD polling (500 kbit/s)"
+                                      : "CAN started: powertrain tap, LISTEN-ONLY (500 kbit/s)");
   } else {
     Serial.println("OBD CAN init FAILED");
   }
 
   selftestParkChannelB();
+#if !ENABLE_OBD_POLLING
+  ptListenStart();
+#endif
 
   WiFi.mode(WIFI_AP);
   WiFi.softAP(AP_SSID, AP_PASSWORD);
@@ -139,14 +170,25 @@ void setup() {
 
   server.on("/", HTTP_GET, [] { server.send_P(200, "text/html", k_index_html); });
   server.on("/api/status", HTTP_GET, handleStatus);
+  server.on("/api/live", HTTP_GET, handleLive);
+#if ENABLE_OBD_POLLING
   server.on("/api/read", HTTP_GET, handleRead);
   server.on("/api/probe", HTTP_POST, handleProbe);
   server.on("/api/selftest", HTTP_POST, handleSelftest);
+#endif
   server.on("/api/sniff", HTTP_POST, handleSniff);
   server.begin();
 }
 
 void loop() {
   server.handleClient();
+#if !ENABLE_OBD_POLLING
+  // CSV of decoded values on USB serial at 10 Hz.
+  static uint32_t last_print = 0;
+  if (millis() - last_print >= 100) {
+    last_print = millis();
+    ptPrintSerialLine();
+  }
+#endif
   delay(1);
 }

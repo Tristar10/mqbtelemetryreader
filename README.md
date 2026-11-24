@@ -5,24 +5,43 @@ port and (eventually) feeds it to RaceChrono alongside OpenHaldex-S3.
 
 Target car: Audi 8S TT, Simos18.10. Hardware: LilyGo T-2CAN (ESP32-S3).
 
-## Status: v0.0.4 - test firmware
+## Status: v0.0.5 - powertrain tap, listen-only
 
-This version only checks what the ECU answers and how fast:
+The OBD route didn't work on the car (the board never saw any traffic on the
+OBD port), so the default build now taps the **powertrain CAN** directly:
 
-- Reads Simos18 values with UDS `0x22` (ReadDataByIdentifier) on `0x7E0`/`0x7E8`.
-- Tries each value alone, then several values in one request, then measures
-  the live read rate.
-- Serves a small test page on its own Wi-Fi access point.
+- `ENABLE_OBD_POLLING 0` in `include/config.h` (default): TWAI runs in
+  listen-only mode. The board never transmits or ACKs, and every transmitting
+  feature (UDS probe, bench self-test) is compiled out. Safe on the powertrain bus.
+- Decodes known VW MQB engine messages (definitions from the OpenHaldex-S3 MQB
+  DBC): RPM, actual/requested torque, boost (`MO_Ladedruck`), oil pressure,
+  gear, pedal, relative MAP, intake air / oil / coolant temperature. The IDs
+  still need confirming on the 8S TT with a capture.
+- Web page: **Start live** (decoded values), **Listen 15 s** (every CAN ID seen
+  with rate and last payload).
+- USB serial: CSV line of decoded values at 10 Hz.
 
-- Bench self-test: jumper CANHA-CANHB and CANLA-CANLB (car disconnected) and
-  press **Bench self-test** to check the board sends and receives on both channels.
+Ignition timing is not broadcast on CAN; it needs UDS requests (later).
 
-- **Listen 15 s**: listen-only capture (never transmits or ACKs) listing every
-  CAN ID seen, e.g. while OBDeleven talks to the car.
+`ENABLE_OBD_POLLING 1` restores the v0.0.4 OBD-port UDS polling build.
 
-Not yet: forwarding to OpenHaldex / RaceChrono, sleep when the car is off.
+Not yet: forwarding to RaceChrono (BLE), sleep when the car is off.
 
 ## Wiring
+
+### Powertrain tap (default build)
+
+| Car | T-2CAN |
+|---|---|
+| Powertrain CAN-H | CANHA |
+| Powertrain CAN-L | CANLA |
+| Ground near the tap | SGNDA and power GND |
+| Switched or constant +12 V | 12-24V |
+
+Confirm the pair with **Listen 15 s** before relying on it: the powertrain bus
+shows hundreds of frames per second including IDs 0x0A7, 0x0A8, 0x107, 0x121.
+
+### OBD port (`ENABLE_OBD_POLLING 1`)
 
 | OBD port | T-2CAN |
 |---|---|
@@ -59,9 +78,10 @@ Boost = MAP - ambient. Addresses come from the SimosTools mode-22 PID list.
 
 1. Ignition on (engine running for live values).
 2. Join Wi-Fi `MQBTelemetry` (password `mqbtelemetry`).
-3. Open `http://192.168.4.1/`, press **Run probe**, then **Start live**.
+3. Open `http://192.168.4.1/`, press **Listen 15 s**, then **Start live**.
 
-API: `GET /api/status`, `GET /api/read`, `POST /api/probe`, `POST /api/selftest`, `POST /api/sniff?s=15`.
+API: `GET /api/status`, `GET /api/live`, `POST /api/sniff?s=15`; OBD build
+only: `GET /api/read`, `POST /api/probe`, `POST /api/selftest`.
 
 ## Versioning
 
