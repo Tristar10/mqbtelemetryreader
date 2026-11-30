@@ -19,7 +19,9 @@ static const pt_signal_t k_signals[] = {
   {"rpm",          {168,  "MO_Drehzahl_01",          48, 16, 1, 0, 0.25f,   0.0f,   0,    16383,   "rpm", -1}},
   {"torque_nm",    {167,  "MO_Mom_Ist_Summe",        22, 10, 1, 0, 1.0f,   -509.0f, -509, 509,     "Nm",  -1}},
   {"torque_req_nm",{167,  "MO_Mom_Soll_Roh",         12, 10, 1, 0, 1.0f,   -509.0f, -509, 509,     "Nm",  -1}},
-  {"boost_bar",    {263,  "MO_Ladedruck",            39,  9, 1, 0, 0.01f,   0.0f,   0,    5.1f,    "bar", -1}},
+  // Absolute charge pressure. OpenHaldex treats it the same way and shows
+  // boost as (raw * 10 - 1000) mbar, clamped at 0.
+  {"boost_abs_bar",{263,  "MO_Ladedruck",            39,  9, 1, 0, 0.01f,   0.0f,   0,    5.1f,    "bar", -1}},
   {"oil_press_bar",{263,  "MO_Oeldruck",             16,  8, 1, 0, 0.04f,   0.0f,   0,    10,      "bar", -1}},
   {"gear",         {263,  "MO_Istgang",               8,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}},
   {"pedal_pct",    {289,  "MO_Fahrpedalrohwert_01",  12,  8, 1, 0, 0.4f,    0.0f,   0,    101.6f,  "%",   -1}},
@@ -84,11 +86,33 @@ static void recordFrame(const twai_message_t& m) {
   portEXIT_CRITICAL(&g_lock);
 }
 
+static void (*g_frame_hook)(const twai_message_t&) = nullptr;
+
+void ptSetFrameHook(void (*fn)(const twai_message_t& frame)) { g_frame_hook = fn; }
+
+bool ptGet(const char* key, float& value, uint32_t maxAgeMs) {
+  for (size_t s = 0; s < k_signal_count; s++) {
+    if (strcmp(k_signals[s].key, key) != 0) {
+      continue;
+    }
+    bool fresh;
+    portENTER_CRITICAL(&g_lock);
+    fresh = g_value_ms[s] != 0 && (millis() - g_value_ms[s]) <= maxAgeMs;
+    value = g_values[s];
+    portEXIT_CRITICAL(&g_lock);
+    return fresh;
+  }
+  return false;
+}
+
 static void rxTask(void*) {
   for (;;) {
     twai_message_t m;
     if (twai_receive(&m, pdMS_TO_TICKS(100)) == ESP_OK) {
       recordFrame(m);
+      if (g_frame_hook) {
+        g_frame_hook(m);
+      }
       continue;
     }
     // Listen-only can still go bus-off on a badly wired bus; bring it back.

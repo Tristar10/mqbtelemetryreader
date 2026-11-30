@@ -1,0 +1,457 @@
+#include "rc_ble.h"
+
+#include <NimBLEDevice.h>
+#include <esp_attr.h>
+#include <esp_system.h>
+#include <math.h>
+
+#include "espnow_rx.h"
+#include "pt_listen.h"
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+
+namespace {
+
+// Must not start with "OpenHaldex": the OpenHaldex app treats such a 0x1FF8
+// device as an (old) OpenHaldex board.
+constexpr char kDeviceName[] = "TT-Engine";
+constexpr uint16_t kRaceChronoServiceUuid = 0x1FF8;
+constexpr uint16_t kCanDataCharacteristicUuid = 0x0001;
+constexpr uint16_t kCanFilterCharacteristicUuid = 0x0002;
+
+constexpr uint32_t kPidTelemetry = 0xFFFF0001UL;  // OpenHaldex layouts (RACECHRONO_BLE.md)
+constexpr uint32_t kPidChassis = 0xFFFF0002UL;
+constexpr uint32_t kPidWheels = 0xFFFF0003UL;
+constexpr uint32_t kPidEngine = 0xFFFF0004UL;
+constexpr uint32_t kPidPowertrain = 0xFFFF0005UL;  // this board only, see buildDecoded()
+
+constexpr uint16_t kMinNotifyIntervalMs = 20;  // max 50 Hz per selected PID
+constexpr uint16_t kDefaultTelemetryIntervalMs = 50;
+constexpr uint8_t kFilterCapacity = 32;
+constexpr uint8_t kQueueDepth = 64;
+constexpr uint32_t kFreshMs = 500;  // older forwarded/own values count as missing
+constexpr uint32_t kBleBootGuardMagic = 0x54454E47UL;  // "TENG"
+
+enum class BootPhase : uint8_t { Unknown = 0, Starting = 1, Running = 2, Failed = 3 };
+struct BootGuard {
+  uint32_t magic;
+  BootPhase phase;
+};
+// Survives a crash reset, cleared by power loss. Only a real crash during BLE
+// startup skips BLE, for one boot (lesson from OpenHaldex: a brownout while the
+// engine cranks must not disable BLE for the whole drive).
+RTC_NOINIT_ATTR BootGuard g_boot_guard;
+
+struct Packet {
+  uint32_t pid;
+  uint8_t length;
+  uint8_t data[8];
+};
+
+struct PidFilter {
+  uint32_t pid;
+  uint32_t last_queued_ms;
+  uint16_t interval_ms;
+  bool used;
+};
+
+QueueHandle_t g_queue = nullptr;
+NimBLECharacteristic* g_can_data = nullptr;
+portMUX_TYPE g_filter_lock = portMUX_INITIALIZER_UNLOCKED;
+PidFilter g_filters[kFilterCapacity] = {};
+bool g_allow_all = false;
+uint16_t g_allow_all_interval_ms = kDefaultTelemetryIntervalMs;
+uint32_t g_allow_all_last_ms = 0;
+volatile bool g_subscribed = false;
+constexpr uint8_t kMaxSubscribers = 4;
+uint16_t g_subscribers[kMaxSubscribers] = {BLE_HS_CONN_HANDLE_NONE, BLE_HS_CONN_HANDLE_NONE,
+                                           BLE_HS_CONN_HANDLE_NONE, BLE_HS_CONN_HANDLE_NONE};
+portMUX_TYPE g_sub_lock = portMUX_INITIALIZER_UNLOCKED;
+bool g_running = false;
+const char* g_status = "not started";
+volatile uint32_t g_notified = 0;
+volatile uint32_t g_dropped = 0;
+
+uint16_t safeInterval(uint16_t ms) { return ms < kMinNotifyIntervalMs ? kMinNotifyIntervalMs : ms; }
+
+void resetFilters() {
+  portENTER_CRITICAL(&g_filter_lock);
+  g_allow_all = false;
+  g_allow_all_interval_ms = kDefaultTelemetryIntervalMs;
+  g_allow_all_last_ms = 0;
+  for (PidFilter& f : g_filters) {
+    f = {};
+  }
+  portEXIT_CRITICAL(&g_filter_lock);
+  if (g_queue) {
+    xQueueReset(g_queue);
+  }
+}
+
+void allowAll(uint16_t interval_ms) {
+  portENTER_CRITICAL(&g_filter_lock);
+  g_allow_all = true;
+  g_allow_all_interval_ms = safeInterval(interval_ms);
+  g_allow_all_last_ms = 0;
+  portEXIT_CRITICAL(&g_filter_lock);
+}
+
+void allowPid(uint32_t pid, uint16_t interval_ms) {
+  portENTER_CRITICAL(&g_filter_lock);
+  PidFilter* free_slot = nullptr;
+  for (PidFilter& f : g_filters) {
+    if (f.used && f.pid == pid) {
+      f.interval_ms = safeInterval(interval_ms);
+      f.last_queued_ms = 0;
+      portEXIT_CRITICAL(&g_filter_lock);
+      return;
+    }
+    if (!f.used && !free_slot) {
+      free_slot = &f;
+    }
+  }
+  if (free_slot) {
+    *free_slot = {pid, 0, safeInterval(interval_ms), true};
+  }
+  portEXIT_CRITICAL(&g_filter_lock);
+}
+
+bool filterAllowsNow(uint32_t pid, uint32_t now) {
+  bool allowed = false;
+  portENTER_CRITICAL(&g_filter_lock);
+  if (g_allow_all) {
+    if (g_allow_all_last_ms == 0 || (now - g_allow_all_last_ms) >= g_allow_all_interval_ms) {
+      g_allow_all_last_ms = now;
+      allowed = true;
+    }
+  } else {
+    for (PidFilter& f : g_filters) {
+      if (!f.used || f.pid != pid) {
+        continue;
+      }
+      if (f.last_queued_ms == 0 || (now - f.last_queued_ms) >= f.interval_ms) {
+        f.last_queued_ms = now;
+        allowed = true;
+      }
+      break;
+    }
+  }
+  portEXIT_CRITICAL(&g_filter_lock);
+  return allowed;
+}
+
+void queuePacket(uint32_t pid, const uint8_t* data, uint8_t length) {
+  if (!g_subscribed || !g_queue || length == 0 || length > 8) {
+    return;
+  }
+  if (!filterAllowsNow(pid, millis())) {
+    return;
+  }
+  Packet p = {};
+  p.pid = pid;
+  p.length = length;
+  memcpy(p.data, data, length);
+  if (xQueueSend(g_queue, &p, 0) != pdTRUE) {
+    g_dropped++;
+  }
+}
+
+uint8_t temp40(float c) { return (uint8_t)constrain((int)lroundf(c) + 40, 0, 255); }
+
+void put16be(uint8_t* p, uint16_t v) {
+  p[0] = (uint8_t)(v >> 8);
+  p[1] = (uint8_t)v;
+}
+
+// 0xFFFF0001-0004: OpenHaldex's packets as forwarded over ESP-NOW (zeros if
+// none), with the bytes this board decodes itself overwritten whenever its own
+// powertrain value is fresh. Layouts: OpenHaldex-S3 docs/RACECHRONO_BLE.md.
+//
+// 0xFFFF0005 (this board only, big-endian):
+//  0-1 engine actual torque, Nm, int16 (MO_Mom_Ist_Summe)
+//  2-3 engine requested torque, Nm, int16 (MO_Mom_Soll_Roh)
+//  4-5 relative manifold pressure, mbar, uint16 (MO_rel_Saugrohrdruck)
+//  6   boost (gauge), 0.02 bar, uint8 (same scaling as 0004 byte 4)
+//  7   flags: bit0 OpenHaldex link up, bit1 powertrain CAN fresh
+void buildDecoded(uint8_t out[5][8]) {
+  const uint32_t pids[4] = {kPidTelemetry, kPidChassis, kPidWheels, kPidEngine};
+  bool linked = false;
+  for (int i = 0; i < 4; i++) {
+    if (espnowRxGet(pids[i], out[i], kFreshMs)) {
+      linked = true;
+    } else {
+      memset(out[i], 0, 8);
+    }
+  }
+  memset(out[4], 0, 8);
+
+  float v;
+  bool pt_fresh = false;
+  if (ptGet("rpm", v, kFreshMs)) {
+    put16be(&out[0][2], (uint16_t)constrain(lroundf(v), 0L, 65535L));
+    pt_fresh = true;
+  }
+  if (ptGet("pedal_pct", v, kFreshMs)) {
+    out[0][4] = (uint8_t)constrain(lroundf(v * 2.55f), 0L, 255L);
+  }
+  if (ptGet("gear", v, kFreshMs)) {
+    out[1][6] = (uint8_t)lroundf(v);  // raw MO_Istgang nibble, as OpenHaldex sends
+  }
+  if (ptGet("coolant_c", v, kFreshMs)) {
+    out[3][0] = temp40(v);
+  }
+  if (ptGet("oil_temp_c", v, kFreshMs)) {
+    out[3][1] = temp40(v);
+  }
+  if (ptGet("iat_c", v, kFreshMs)) {
+    out[3][2] = temp40(v);
+  }
+  if (ptGet("boost_abs_bar", v, kFreshMs)) {
+    const float gauge_bar = v > 1.0f ? v - 1.0f : 0.0f;
+    const uint8_t b = (uint8_t)constrain(lroundf(gauge_bar / 0.02f), 0L, 255L);
+    out[3][4] = b;
+    out[4][6] = b;
+  }
+  if (ptGet("oil_press_bar", v, kFreshMs)) {
+    out[3][5] = (uint8_t)constrain(lroundf(v * 10.0f), 0L, 255L);
+  }
+  if (ptGet("torque_nm", v, kFreshMs)) {
+    put16be(&out[4][0], (uint16_t)(int16_t)lroundf(v));
+  }
+  if (ptGet("torque_req_nm", v, kFreshMs)) {
+    put16be(&out[4][2], (uint16_t)(int16_t)lroundf(v));
+  }
+  if (ptGet("map_rel_mbar", v, kFreshMs)) {
+    put16be(&out[4][4], (uint16_t)constrain(lroundf(v), 0L, 65535L));
+  }
+  out[4][7] = (linked ? 0x01 : 0) | (pt_fresh ? 0x02 : 0);
+}
+
+uint8_t setSubscriber(uint16_t conn, bool subscribed) {
+  uint8_t count = 0;
+  portENTER_CRITICAL(&g_sub_lock);
+  int slot = -1;
+  for (uint8_t i = 0; i < kMaxSubscribers; i++) {
+    if (g_subscribers[i] == conn) {
+      slot = i;
+    }
+  }
+  if (subscribed && slot < 0) {
+    for (uint8_t i = 0; i < kMaxSubscribers; i++) {
+      if (g_subscribers[i] == BLE_HS_CONN_HANDLE_NONE) {
+        g_subscribers[i] = conn;
+        break;
+      }
+    }
+  } else if (!subscribed && slot >= 0) {
+    g_subscribers[slot] = BLE_HS_CONN_HANDLE_NONE;
+  }
+  for (uint8_t i = 0; i < kMaxSubscribers; i++) {
+    if (g_subscribers[i] != BLE_HS_CONN_HANDLE_NONE) {
+      count++;
+    }
+  }
+  portEXIT_CRITICAL(&g_sub_lock);
+  return count;
+}
+
+void subscriberChanged(uint16_t conn, bool subscribed) {
+  const bool was = g_subscribed;
+  g_subscribed = setSubscriber(conn, subscribed) > 0;
+  if (g_subscribed != was) {
+    resetFilters();
+    Serial.printf("[racechrono] client %s\n", g_subscribed ? "subscribed" : "gone");
+  }
+}
+
+class ServerCallbacks final : public NimBLEServerCallbacks {
+  void onConnect(NimBLEServer* server, NimBLEConnInfo& info) override {
+    server->setDataLen(info.getConnHandle(), 251);
+    server->updateConnParams(info.getConnHandle(), 12, 12, 0, 400);  // 15 ms
+    NimBLEDevice::startAdvertising();  // allow a second central (the app)
+  }
+  void onDisconnect(NimBLEServer* server, NimBLEConnInfo& info, int reason) override {
+    (void)server;
+    (void)reason;
+    subscriberChanged(info.getConnHandle(), false);
+    NimBLEDevice::startAdvertising();
+  }
+};
+
+class CanDataCallbacks final : public NimBLECharacteristicCallbacks {
+  void onSubscribe(NimBLECharacteristic* c, NimBLEConnInfo& info, uint16_t sub_value) override {
+    (void)c;
+    subscriberChanged(info.getConnHandle(), sub_value != 0);
+  }
+};
+
+class FilterCallbacks final : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* c, NimBLEConnInfo& info) override {
+    (void)info;
+    const NimBLEAttValue& value = c->getValue();
+    const uint8_t* b = value.data();
+    const size_t len = value.size();
+    if (!b || len == 0) {
+      return;
+    }
+    if (b[0] == 0 && len == 1) {
+      resetFilters();
+    } else if (b[0] == 1 && len == 3) {
+      allowAll(((uint16_t)b[1] << 8) | b[2]);
+    } else if (b[0] == 2 && len == 7) {
+      const uint16_t interval = ((uint16_t)b[1] << 8) | b[2];
+      const uint32_t pid = ((uint32_t)b[3] << 24) | ((uint32_t)b[4] << 16) | ((uint32_t)b[5] << 8) | b[6];
+      allowPid(pid, interval);
+    }
+  }
+};
+
+ServerCallbacks g_server_cb;
+CanDataCallbacks g_data_cb;
+FilterCallbacks g_filter_cb;
+
+void telemetryTask(void*) {
+  Packet p = {};
+  uint32_t last_decoded = 0;
+  constexpr uint32_t kDecodedPids[5] = {kPidTelemetry, kPidChassis, kPidWheels, kPidEngine, kPidPowertrain};
+  for (;;) {
+    const uint32_t now = millis();
+    if (g_subscribed && (now - last_decoded) >= kMinNotifyIntervalMs) {
+      last_decoded = now;
+      uint8_t out[5][8];
+      buildDecoded(out);
+      for (int i = 0; i < 5; i++) {
+        queuePacket(kDecodedPids[i], out[i], 8);
+      }
+    }
+
+    if (xQueueReceive(g_queue, &p, pdMS_TO_TICKS(5)) != pdTRUE || !g_subscribed || !g_can_data) {
+      continue;
+    }
+    uint8_t value[12] = {};
+    // The PID is the one little-endian field in the RaceChrono BLE protocol.
+    value[0] = (uint8_t)p.pid;
+    value[1] = (uint8_t)(p.pid >> 8);
+    value[2] = (uint8_t)(p.pid >> 16);
+    value[3] = (uint8_t)(p.pid >> 24);
+    memcpy(&value[4], p.data, p.length);
+    // Notify these exact bytes: setValue()+notify() lets back-to-back frames
+    // overwrite each other (bug found in OpenHaldex).
+    uint16_t targets[kMaxSubscribers];
+    portENTER_CRITICAL(&g_sub_lock);
+    memcpy(targets, g_subscribers, sizeof(targets));
+    portEXIT_CRITICAL(&g_sub_lock);
+    for (uint16_t conn : targets) {
+      if (conn == BLE_HS_CONN_HANDLE_NONE) {
+        continue;
+      }
+      for (int attempt = 0; attempt < 4; attempt++) {
+        if (g_can_data->notify(value, p.length + 4, conn)) {
+          g_notified++;
+          break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(2));
+      }
+    }
+  }
+}
+
+bool startBle() {
+  if (!NimBLEDevice::init(kDeviceName)) {
+    g_status = "NimBLE init failed";
+    return false;
+  }
+  NimBLEDevice::setMTU(517);
+  NimBLEDevice::setDefaultPhy(BLE_GAP_LE_PHY_2M_MASK | BLE_GAP_LE_PHY_1M_MASK,
+                              BLE_GAP_LE_PHY_2M_MASK | BLE_GAP_LE_PHY_1M_MASK);
+
+  NimBLEServer* server = NimBLEDevice::createServer();
+  if (!server) {
+    g_status = "server create failed";
+    return false;
+  }
+  server->setCallbacks(&g_server_cb, false);
+
+  NimBLEService* service = server->createService(NimBLEUUID(kRaceChronoServiceUuid));
+  if (!service) {
+    g_status = "service create failed";
+    return false;
+  }
+  g_can_data = service->createCharacteristic(NimBLEUUID(kCanDataCharacteristicUuid),
+                                             NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+  NimBLECharacteristic* filter =
+    service->createCharacteristic(NimBLEUUID(kCanFilterCharacteristicUuid), NIMBLE_PROPERTY::WRITE);
+  if (!g_can_data || !filter) {
+    g_status = "characteristic create failed";
+    return false;
+  }
+  filter->setCallbacks(&g_filter_cb);
+  g_can_data->setCallbacks(&g_data_cb);
+
+  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+  NimBLEAdvertisementData data;
+  data.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+  data.addServiceUUID(NimBLEUUID(kRaceChronoServiceUuid));
+  NimBLEAdvertisementData scan;
+  scan.setName(kDeviceName);
+  adv->enableScanResponse(true);
+  if (!adv->setAdvertisementData(data) || !adv->setScanResponseData(scan) || !adv->start()) {
+    g_status = "advertising failed";
+    return false;
+  }
+  if (xTaskCreatePinnedToCore(telemetryTask, "rcBle", 4096, nullptr, 2, nullptr, 1) != pdPASS) {
+    g_status = "task create failed";
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+void rcBleInit() {
+  if (g_queue) {
+    return;
+  }
+  if (g_boot_guard.magic == kBleBootGuardMagic && g_boot_guard.phase == BootPhase::Starting) {
+    const esp_reset_reason_t r = esp_reset_reason();
+    const bool crashed =
+      r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT;
+    g_boot_guard.phase = BootPhase::Unknown;
+    if (crashed) {
+      g_status = "skipped this boot after a crash during BLE startup";
+      Serial.printf("[racechrono] %s (reset reason %d)\n", g_status, (int)r);
+      return;
+    }
+  }
+  g_queue = xQueueCreate(kQueueDepth, sizeof(Packet));
+  if (!g_queue) {
+    g_status = "queue alloc failed";
+    return;
+  }
+  g_boot_guard.magic = kBleBootGuardMagic;
+  g_boot_guard.phase = BootPhase::Starting;
+  g_running = startBle();
+  g_boot_guard.phase = g_running ? BootPhase::Running : BootPhase::Failed;
+  if (g_running) {
+    g_status = "advertising";
+  }
+  Serial.printf("[racechrono] BLE %s as %s\n", g_status, kDeviceName);
+}
+
+void rcBleOnCanFrame(const twai_message_t& frame) {
+  if (!g_subscribed || frame.extd || frame.rtr) {
+    return;
+  }
+  queuePacket(frame.identifier, frame.data, frame.data_length_code);
+}
+
+void rcBleWriteStatusJson(JsonObject out) {
+  out["name"] = kDeviceName;
+  out["running"] = g_running;
+  out["status"] = g_status;
+  out["subscribed"] = (bool)g_subscribed;
+  out["notified"] = g_notified;
+  out["dropped"] = g_dropped;
+}

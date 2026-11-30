@@ -2,10 +2,13 @@
 #include <ArduinoJson.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
 
 #include "config.h"
+#include "espnow_rx.h"
 #include "obd_can.h"
 #include "pt_listen.h"
+#include "rc_ble.h"
 #include "selftest.h"
 #include "simos.h"
 #include "version.h"
@@ -24,7 +27,7 @@ pre{white-space:pre-wrap;word-break:break-all;background:#1c1c1c;padding:8px;bor
 .muted{color:#999}
 </style></head><body>
 <h2>MQB Telemetry Reader <span class="muted" id="ver"></span></h2>
-<button id="live">Start live</button><button id="probe">Run probe</button><button id="selftest">Bench self-test</button><button id="sniff">Listen 15 s</button>
+<button id="live">Start live</button><button id="probe">Run probe</button><button id="selftest">Bench self-test</button><button id="sniff">Listen 15 s</button><button id="stat">Status</button>
 <div id="status" class="muted"></div>
 <table id="values"></table>
 <pre id="out"></pre>
@@ -68,6 +71,10 @@ $('selftest').onclick=async()=>{
   const j=await (await fetch('/api/selftest',{method:'POST'})).json();
   $('out').textContent=JSON.stringify(j,null,2);
 };
+$('stat').onclick=async()=>{
+  const j=await (await fetch('/api/status')).json();
+  $('out').textContent=JSON.stringify(j,null,2);
+};
 $('sniff').onclick=async()=>{
   if(timer){clearTimeout(timer);timer=null;$('live').textContent='Start live';}
   $('out').textContent='Listening silently for 15 s...';
@@ -88,6 +95,12 @@ static void handleStatus() {
   doc["uptimeMs"] = millis();
   doc["mode"] = ENABLE_OBD_POLLING ? "obd" : "pt";
   obdCanWriteStatusJson(doc["can"].to<JsonObject>());
+#if !ENABLE_OBD_POLLING
+  rcBleWriteStatusJson(doc["racechrono"].to<JsonObject>());
+  espnowRxWriteStatusJson(doc["openhaldex"].to<JsonObject>());
+#endif
+  doc["heapInternalFree"] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  doc["heapInternalMin"] = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
   sendJson(doc);
 }
 
@@ -148,6 +161,8 @@ static void handleSniff() {
 }
 
 void setup() {
+  // Large allocations to PSRAM, keep internal RAM for Wi-Fi/BLE controllers.
+  heap_caps_malloc_extmem_enable(256);
   Serial.begin(115200);
   delay(300);
   Serial.printf("\nMQB Telemetry Reader v%s\n", MTR_VERSION);
@@ -161,12 +176,19 @@ void setup() {
 
   selftestParkChannelB();
 #if !ENABLE_OBD_POLLING
+  // BLE before Wi-Fi (OpenHaldex lesson: BLE reserves its radio memory first).
+  rcBleInit();
+  ptSetFrameHook(rcBleOnCanFrame);
   ptListenStart();
 #endif
 
-  WiFi.mode(WIFI_AP);
+  // AP for the test page; STA side (not joined yet) carries ESP-NOW.
+  WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, AP_PASSWORD);
   Serial.printf("AP %s ready at %s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
+#if !ENABLE_OBD_POLLING
+  espnowRxStart();
+#endif
 
   server.on("/", HTTP_GET, [] { server.send_P(200, "text/html", k_index_html); });
   server.on("/api/status", HTTP_GET, handleStatus);
@@ -183,6 +205,7 @@ void setup() {
 void loop() {
   server.handleClient();
 #if !ENABLE_OBD_POLLING
+  espnowRxTick();
   // CSV of decoded values on USB serial at 10 Hz.
   static uint32_t last_print = 0;
   if (millis() - last_print >= 100) {

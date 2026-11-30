@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <driver/twai.h>
 
 // Powertrain CAN tap (listen-only). A background task drains every received
 // frame, keeps per-ID statistics and decodes known VW MQB engine signals
@@ -15,6 +16,13 @@ void ptWriteLiveJson(JsonObject out);
 // Clears the ID table, waits durationMs, and lists every ID seen in that window
 // with count, rate and last payload.
 void ptSniff(uint32_t durationMs, JsonObject out);
+
+// Latest decoded value for key (see k_signals in pt_listen.cpp) if it arrived
+// within maxAgeMs.
+bool ptGet(const char* key, float& value, uint32_t maxAgeMs);
+
+// Calls fn for every received frame (from the CAN task). Keep it short.
+void ptSetFrameHook(void (*fn)(const twai_message_t& frame));
 
 // One CSV line of the decoded values, for USB serial logging.
 void ptPrintSerialLine();

@@ -5,27 +5,38 @@ port and (eventually) feeds it to RaceChrono alongside OpenHaldex-S3.
 
 Target car: Audi 8S TT, Simos18.10. Hardware: LilyGo T-2CAN (ESP32-S3).
 
-## Status: v0.0.5 - powertrain tap, listen-only
+## Status: v0.0.6 - RaceChrono hub (BLE) + OpenHaldex link (ESP-NOW)
 
-The OBD route didn't work on the car (the board never saw any traffic on the
-OBD port), so the default build now taps the **powertrain CAN** directly:
+Role (agreed 2026-11-29): this board is the **single RaceChrono device**.
+RaceChrono accepts only one DIY BLE device, and this board doesn't control the
+Haldex, so it carries the combined feed. OpenHaldex keeps Haldex control, the
+app and the MMI command link, and forwards its values here over ESP-NOW.
 
-- `ENABLE_OBD_POLLING 0` in `include/config.h` (default): TWAI runs in
-  listen-only mode. The board never transmits or ACKs, and every transmitting
-  feature (UDS probe, bench self-test) is compiled out. Safe on the powertrain bus.
-- Decodes known VW MQB engine messages (definitions from the OpenHaldex-S3 MQB
-  DBC): RPM, actual/requested torque, boost (`MO_Ladedruck`), oil pressure,
-  gear, pedal, relative MAP, intake air / oil / coolant temperature. The IDs
-  still need confirming on the 8S TT with a capture.
-- Web page: **Start live** (decoded values), **Listen 15 s** (every CAN ID seen
-  with rate and last payload).
-- USB serial: CSV line of decoded values at 10 Hz.
+- **Powertrain CAN tap, listen-only** (`ENABLE_OBD_POLLING 0`, default): TWAI
+  never transmits or ACKs; transmit features are compiled out.
+- **RaceChrono DIY BLE** device `TT-Engine` (service 0x1FF8; name must not start
+  with "OpenHaldex", the OpenHaldex app would grab it). Ported from
+  OpenHaldex-S3 `racechrono_ble.cpp` (one-board-ble).
+  - PIDs 0xFFFF0001-0004: OpenHaldex's packets as received over ESP-NOW, same
+    layouts as OpenHaldex `docs/RACECHRONO_BLE.md`, with these bytes replaced by
+    this board's powertrain values when fresh: 0001 RPM (2-3) and pedal (4);
+    0002 gear (6, raw MO_Istgang nibble); 0004 coolant/oil/IAT (0-2), boost (4),
+    oil pressure (5). Everything else passes through.
+  - PID 0xFFFF0005 (this board only, big-endian): 0-1 engine actual torque Nm
+    `bytesToInt(raw,0,2)`; 2-3 requested torque Nm `bytesToInt(raw,2,2)`; 4-5
+    relative MAP mbar `bytesToUint(raw,4,2)`; 6 boost gauge `G * 0.02` bar;
+    7 flags (bit0 OpenHaldex link, bit1 powertrain fresh).
+  - Any raw powertrain CAN ID can be added as its own PID.
+- **ESP-NOW receiver** for OpenHaldex "OHT1" (OpenHaldex `docs/ESPNOW_LINK.md`).
+  Hops channels 1-13 until it hears OpenHaldex (with the test AP up, phones on
+  it may drop while hopping). Link stats under `openhaldex` in `/api/status`.
+- Boost: `MO_Ladedruck` is absolute; gauge = absolute - 1 bar, clamped at 0
+  (matches OpenHaldex).
+- Web page: **Start live**, **Listen 15 s**, **Status** (BLE, ESP-NOW link,
+  free internal RAM). USB serial: 10 Hz CSV.
 
-Ignition timing is not broadcast on CAN; it needs UDS requests (later).
-
-`ENABLE_OBD_POLLING 1` restores the v0.0.4 OBD-port UDS polling build.
-
-Not yet: forwarding to RaceChrono (BLE), sleep when the car is off.
+Next: TTG1 engine channels to the MMI as sender key 1 (tt-zoom support pending),
+app engine service 4f480101.
 
 ## Wiring
 
