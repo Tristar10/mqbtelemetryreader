@@ -26,3 +26,6 @@ void ptSetFrameHook(void (*fn)(const twai_message_t& frame));
 
 // One CSV line of the decoded values, for USB serial logging.
 void ptPrintSerialLine();
+
+// Milliseconds since any powertrain frame was received (UINT32_MAX = never).
+uint32_t ptLastFrameAgeMs();

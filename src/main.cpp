@@ -11,6 +11,7 @@
 #include "config.h"
 #include "espnow_rx.h"
 #include "obd_can.h"
+#include "power.h"
 #include "pt_listen.h"
 #include "rc_ble.h"
 #include "selftest.h"
@@ -102,6 +103,7 @@ static void handleStatus() {
 #if !ENABLE_OBD_POLLING
   rcBleWriteStatusJson(doc["racechrono"].to<JsonObject>());
   espnowRxWriteStatusJson(doc["openhaldex"].to<JsonObject>());
+  powerWriteStatusJson(doc["power"].to<JsonObject>());
 #endif
   doc["heapInternalFree"] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   doc["heapInternalMin"] = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
@@ -167,6 +169,9 @@ static void handleSniff() {
 void setup() {
   // Large allocations to PSRAM, keep internal RAM for Wi-Fi/BLE controllers.
   heap_caps_malloc_extmem_enable(256);
+#if !ENABLE_OBD_POLLING
+  powerInit();
+#endif
   Serial.begin(115200);
   delay(300);
   Serial.printf("\nMQB Telemetry Reader v%s\n", MTR_VERSION);
@@ -204,6 +209,9 @@ void setup() {
 #endif
   server.on("/api/sniff", HTTP_POST, handleSniff);
   server.begin();
+#if !ENABLE_OBD_POLLING
+  powerStart();
+#endif
 }
 
 // Flasher support: scripts/flash.py writes this line on USB serial and the board

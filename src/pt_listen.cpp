@@ -29,6 +29,10 @@ static const pt_signal_t k_signals[] = {
   {"iat_c",        {1600, "MO_Ansaugluft_Temp",       8,  8, 1, 0, 0.75f, -48.0f,  -48,   141.75f, "C",   -1}},
   {"oil_temp_c",   {1600, "MO_Oel_Temp",             16,  8, 1, 0, 1.0f,  -60.0f,  -60,   192,     "C",   -1}},
   {"coolant_c",    {1600, "MO_Kuehlmittel_Temp",     24,  8, 1, 0, 0.75f, -48.0f,  -48,   141.75f, "C",   -1}},
+  // Klemmen_Status_01 (4 bytes), ignition for parked sleep. Same decode as
+  // OpenHaldex power.cpp; whether the gateway routes it to the powertrain bus
+  // is unconfirmed, the engine frames are the fallback.
+  {"kl15",         {960,  "ZAS_Kl_15",               17,  1, 1, 0, 1.0f,    0.0f,   0,    1,       "",    -1}},
 };
 // clang-format on
 static const size_t k_signal_count = sizeof(k_signals) / sizeof(k_signals[0]);
@@ -50,11 +54,13 @@ static id_stat_t g_ids[k_max_ids];
 static size_t g_id_count = 0;
 static uint32_t g_ids_dropped = 0;
 static uint32_t g_frames_total = 0;
+static volatile uint32_t g_last_frame_ms = 0;
 
 static void recordFrame(const twai_message_t& m) {
   const uint32_t now = millis();
   portENTER_CRITICAL(&g_lock);
   g_frames_total++;
+  g_last_frame_ms = now ? now : 1;
 
   size_t i = 0;
   while (i < g_id_count && !(g_ids[i].id == m.identifier && g_ids[i].extd == (bool)m.extd)) {
@@ -75,15 +81,21 @@ static void recordFrame(const twai_message_t& m) {
     g_ids[i].count++;
   }
 
-  if (!m.extd && m.data_length_code == 8) {
+  if (!m.extd) {
     for (size_t s = 0; s < k_signal_count; s++) {
-      if (k_signals[s].sig.id == m.identifier) {
+      const dbc_signal_t& sig = k_signals[s].sig;
+      if (sig.id == m.identifier && (sig.start_bit + sig.length + 7) / 8 <= m.data_length_code) {
         g_values[s] = dbc_decode_signal(&k_signals[s].sig, m.data);
         g_value_ms[s] = now;
       }
     }
   }
   portEXIT_CRITICAL(&g_lock);
+}
+
+uint32_t ptLastFrameAgeMs() {
+  const uint32_t last = g_last_frame_ms;
+  return last ? millis() - last : UINT32_MAX;
 }
 
 static void (*g_frame_hook)(const twai_message_t&) = nullptr;

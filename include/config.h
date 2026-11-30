@@ -32,3 +32,11 @@
 // Access point used for testing.
 #define AP_SSID "MQBTelemetry"
 #define AP_PASSWORD "mqbtelemetry"
+
+// Parked sleep (powertrain build). See src/power.cpp.
+#ifndef SLEEP_ENABLED
+#define SLEEP_ENABLED (!ENABLE_OBD_POLLING)
+#endif
+#define SLEEP_IGN_OFF_MS 60000UL    // no ignition evidence this long...
+#define SLEEP_BUS_QUIET_MS 5000UL   // ...and the bus silent this long -> sleep
+#define SLEEP_FORCE_MS 900000UL     // sleep anyway after 15 min without ignition

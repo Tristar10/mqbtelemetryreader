@@ -5,7 +5,7 @@ port and (eventually) feeds it to RaceChrono alongside OpenHaldex-S3.
 
 Target car: Audi 8S TT, Simos18.10. Hardware: LilyGo T-2CAN (ESP32-S3).
 
-## Status: v0.0.7 - RaceChrono hub (BLE) + OpenHaldex link (ESP-NOW)
+## Status: v0.0.8 - RaceChrono hub (BLE) + OpenHaldex link (ESP-NOW)
 
 Role (agreed 2026-11-29): this board is the **single RaceChrono device**.
 RaceChrono accepts only one DIY BLE device, and this board doesn't control the
@@ -32,6 +32,13 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
   it may drop while hopping). Link stats under `openhaldex` in `/api/status`.
 - Boost: `MO_Ladedruck` is absolute; gauge = absolute - 1 bar, clamped at 0
   (matches OpenHaldex).
+- **Parked sleep** (`src/power.cpp`, timings in `config.h`): deep sleep after
+  60 s without ignition and 5 s of bus silence (or 15 min without ignition even
+  if the bus stays busy). Ignition = `ZAS_Kl_15` (0x3C0) if it's on the
+  powertrain bus, else the ECU's RPM frame. Wakes on any CAN activity (car
+  unlock/ignition). Stays awake while a computer has USB mounted, a phone is on
+  the test Wi-Fi, or BOOT was held at reset. State under `power` in
+  `/api/status`. Sleep current not measured yet.
 - Web page: **Start live**, **Listen 15 s**, **Status** (BLE, ESP-NOW link,
   free internal RAM). USB serial: 10 Hz CSV.
 
