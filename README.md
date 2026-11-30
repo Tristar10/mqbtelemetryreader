@@ -5,7 +5,7 @@ port and (eventually) feeds it to RaceChrono alongside OpenHaldex-S3.
 
 Target car: Audi 8S TT, Simos18.10. Hardware: LilyGo T-2CAN (ESP32-S3).
 
-## Status: v0.0.6 - RaceChrono hub (BLE) + OpenHaldex link (ESP-NOW)
+## Status: v0.0.7 - RaceChrono hub (BLE) + OpenHaldex link (ESP-NOW)
 
 Role (agreed 2026-11-29): this board is the **single RaceChrono device**.
 RaceChrono accepts only one DIY BLE device, and this board doesn't control the
@@ -81,9 +81,22 @@ Boost = MAP - ambient. Addresses come from the SimosTools mode-22 PID list.
 
 ## Build and flash
 
+No buttons needed:
+
 ```bash
-~/.platformio/penv/bin/pio run -t upload
+~/.platformio/penv/bin/python scripts/flash.py
 ```
+
+It builds, picks the ESP32 port (refuses the car's Haldex board, serial ending
+`A01`), opens the port at 1200 baud so the firmware reboots into the ROM
+bootloader (the ROM appears as a different port, e.g. `usbmodem2101`), flashes
+it and resets back into the app. Options: `--skip-build`, `--port`.
+Firmware 0.0.7+ also reboots to the bootloader when it receives the line
+`MTR-BOOTLOADER` on USB serial (fallback). If everything fails: hold BOOT, tap
+RESET, release BOOT, then `scripts/flash.py --skip-build`.
+
+`pio run -t upload` does not work without buttons: the firmware uses the S3's
+native USB (TinyUSB), which esptool's DTR/RTS reset can't reach.
 
 ## Testing
 

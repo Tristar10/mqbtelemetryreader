@@ -3,6 +3,10 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
+#include <soc/rtc_cntl_reg.h>
+#if !ARDUINO_USB_MODE
+#include <esp32-hal-tinyusb.h>
+#endif
 
 #include "config.h"
 #include "espnow_rx.h"
@@ -202,8 +206,38 @@ void setup() {
   server.begin();
 }
 
+// Flasher support: scripts/flash.py writes this line on USB serial and the board
+// reboots straight into the ROM download mode, so no BOOT/RESET buttons.
+static void handleSerialCommands() {
+  static char buf[32];
+  static size_t len = 0;
+  while (Serial.available()) {
+    const char c = (char)Serial.read();
+    if (c == '\r' || c == '\n') {
+      buf[len] = 0;
+      if (strcmp(buf, "MTR-BOOTLOADER") == 0) {
+        Serial.println("rebooting to download mode");
+        Serial.flush();
+        delay(50);
+#if !ARDUINO_USB_MODE
+        usb_persist_restart(RESTART_BOOTLOADER);  // native USB (TinyUSB) build
+#else
+        REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+        esp_restart();
+#endif
+      }
+      len = 0;
+    } else if (len < sizeof(buf) - 1) {
+      buf[len++] = c;
+    } else {
+      len = 0;
+    }
+  }
+}
+
 void loop() {
   server.handleClient();
+  handleSerialCommands();
 #if !ENABLE_OBD_POLLING
   espnowRxTick();
   // CSV of decoded values on USB serial at 10 Hz.
