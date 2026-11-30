@@ -1,10 +1,10 @@
 #pragma once
 
-// LilyGo T-2CAN: the ESP32-S3 internal TWAI controller drives the
-// CANHA/CANLA screw terminals. Wire the OBD port there:
-//   OBD pin 6  -> CANHA
-//   OBD pin 14 -> CANLA
-//   OBD pin 4/5 -> GND
+// LilyGo T-2CAN (checked against LilyGo's T-2Can_V1.0 schematic): the ESP32-S3
+// internal TWAI controller (GPIO6/7) drives the **CANHB/CANLB** terminals
+// (isolated ground SGNDB). CANHA/CANLA belong to the MCP2515, which this
+// firmware keeps asleep. Wire the bus there:
+//   CAN-H -> CANHB, CAN-L -> CANLB, ground -> SGNDB (and power GND)
 // Tap mode.
 //   0 = powertrain CAN tap: TWAI runs listen-only, so the board never transmits
 //       or ACKs, and every transmitting feature (UDS probe, self-test) is

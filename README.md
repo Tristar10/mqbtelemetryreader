@@ -5,7 +5,7 @@ port and (eventually) feeds it to RaceChrono alongside OpenHaldex-S3.
 
 Target car: Audi 8S TT, Simos18.10. Hardware: LilyGo T-2CAN (ESP32-S3).
 
-## Status: v0.0.8 - RaceChrono hub (BLE) + OpenHaldex link (ESP-NOW)
+## Status: v0.0.9 - RaceChrono hub (BLE) + OpenHaldex link (ESP-NOW)
 
 Role (agreed 2026-11-29): this board is the **single RaceChrono device**.
 RaceChrono accepts only one DIY BLE device, and this board doesn't control the
@@ -47,13 +47,17 @@ app engine service 4f480101.
 
 ## Wiring
 
+The ESP32's own CAN controller (TWAI, GPIO6/7) is on the **B** terminals
+(CANHB/CANLB/SGNDB) per LilyGo's T-2Can_V1.0 schematic. The A terminals are the
+MCP2515, kept asleep. Versions up to 0.0.8 wrongly said A.
+
 ### Powertrain tap (default build)
 
 | Car | T-2CAN |
 |---|---|
-| Powertrain CAN-H | CANHA |
-| Powertrain CAN-L | CANLA |
-| Ground near the tap | SGNDA and power GND |
+| Powertrain CAN-H | CANHB |
+| Powertrain CAN-L | CANLB |
+| Ground near the tap | SGNDB and power GND |
 | Switched or constant +12 V | 12-24V |
 
 Confirm the pair with **Listen 15 s** before relying on it: the powertrain bus
@@ -63,8 +67,8 @@ shows hundreds of frames per second including IDs 0x0A7, 0x0A8, 0x107, 0x121.
 
 | OBD port | T-2CAN |
 |---|---|
-| Pin 6 (CAN-H) | CANHA |
-| Pin 14 (CAN-L) | CANLA |
+| Pin 6 (CAN-H) | CANHB |
+| Pin 14 (CAN-L) | CANLB |
 | Pin 4 or 5 (GND) | GND |
 | Pin 16 (+12 V) | 12-24V |
 

@@ -81,7 +81,7 @@ void selftestRun(JsonObject out) {
     b_to_a = m.identifier == 0x321 && m.data_length_code == 8 && m.data[0] == 0xB0 && m.data[7] == 0xB7;
   }
 
-  // Never leave channel B active: it would ACK frames if wired to the car.
+  // Never leave the MCP2515 (channel A) active: it would ACK frames if wired to the car.
   g_mcp.setSleepMode();
 
   twai_status_info_t after = {};
