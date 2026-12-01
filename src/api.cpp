@@ -10,6 +10,7 @@
 #include "power.h"
 #include "pt_listen.h"
 #include "rc_ble.h"
+#include "uds_poll.h"
 #include "version.h"
 
 namespace {
@@ -24,6 +25,18 @@ int queryInt(const String& query, const char* key, int def) {
     at += 1;
   }
   return query.substring(at + k.length()).toInt();
+}
+
+uint32_t queryHex(const String& query, const char* key, uint32_t def) {
+  const String k = String(key) + "=";
+  int at = query.startsWith(k) ? 0 : query.indexOf("&" + k);
+  if (at < 0) {
+    return def;
+  }
+  if (at > 0) {
+    at += 1;
+  }
+  return strtoul(query.substring(at + k.length()).c_str(), nullptr, 0);  // 0x.. or decimal
 }
 
 void finish(JsonDocument& doc, ApiResponse& out, int code = 200) {
@@ -43,6 +56,7 @@ void status(ApiResponse& out) {
   espnowRxWriteStatusJson(doc["openhaldex"].to<JsonObject>());
   powerWriteStatusJson(doc["power"].to<JsonObject>());
   mmiLinkWriteStatusJson(doc["mmi"].to<JsonObject>());
+  udsWriteStatusJson(doc["uds"].to<JsonObject>());
 #endif
   doc["heapInternalFree"] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   doc["heapInternalMin"] = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
@@ -60,7 +74,31 @@ void apiDispatch(const String& method, const String& path, const String& query, 
   }
 #if !ENABLE_OBD_POLLING
   if (method == "GET" && path == "/api/live") {
-    ptWriteLiveJson(doc.to<JsonObject>());
+    JsonObject root = doc.to<JsonObject>();
+    ptWriteLiveJson(root);
+    udsWriteLiveJson(root);
+    finish(doc, out);
+    return;
+  }
+  if (path == "/api/uds") {
+    if (method == "POST") {
+      JsonDocument in;
+      if (!deserializeJson(in, body) && in["enabled"].is<bool>()) {
+        udsSetEnabled(in["enabled"]);
+      }
+    }
+    udsWriteStatusJson(doc.to<JsonObject>());
+    finish(doc, out);
+    return;
+  }
+  if (method == "POST" && path == "/api/uds/read") {
+    udsReadDid((uint16_t)queryHex(query, "did", 0x2004), doc.to<JsonObject>());
+    finish(doc, out);
+    return;
+  }
+  if (method == "POST" && path == "/api/uds/scan") {
+    const uint32_t from = queryHex(query, "from", 0x1000);
+    udsScan((uint16_t)from, (uint16_t)queryHex(query, "to", from + 255), doc.to<JsonObject>());
     finish(doc, out);
     return;
   }

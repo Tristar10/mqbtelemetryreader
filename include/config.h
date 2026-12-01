@@ -15,7 +15,7 @@
 #define OBD_CAN_TX_PIN 7
 #define OBD_CAN_RX_PIN 6
 
-// On-board MCP2515 (CANHB/CANLB). Only used by the bench self-test.
+// On-board MCP2515 (CANHA/CANLA): OBD/UDS polling in the powertrain build.
 #define MCP2515_CS_PIN 10
 #define MCP2515_SCLK_PIN 12
 #define MCP2515_MOSI_PIN 11
@@ -38,6 +38,13 @@
 // AP the radio is free to sit on OpenHaldex's / the MMI hotspot's channel.
 #ifndef ENABLE_WEB_AP
 #define ENABLE_WEB_AP ENABLE_OBD_POLLING
+#endif
+
+// Engine ECU polling (ignition timing, knock) through the OBD port on channel A
+// (MCP2515: OBD pin 6 -> CANHA, pin 14 -> CANLA, pin 4/5 -> SGNDA). Runtime
+// on/off via POST /api/uds {"enabled":false}. See src/uds_poll.cpp.
+#ifndef ENABLE_UDS_POLL
+#define ENABLE_UDS_POLL (!ENABLE_OBD_POLLING)
 #endif
 
 // Parked sleep (powertrain build). See src/power.cpp.

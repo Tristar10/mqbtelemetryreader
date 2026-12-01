@@ -9,6 +9,7 @@
 #include "espnow_rx.h"
 #include "mmi_link.h"
 #include "pt_listen.h"
+#include "uds_poll.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -28,6 +29,7 @@ constexpr uint32_t kPidChassis = 0xFFFF0002UL;
 constexpr uint32_t kPidWheels = 0xFFFF0003UL;
 constexpr uint32_t kPidEngine = 0xFFFF0004UL;
 constexpr uint32_t kPidPowertrain = 0xFFFF0005UL;  // this board only, see buildDecoded()
+constexpr uint32_t kPidIgnition = 0xFFFF0006UL;    // ECU polled over OBD, see buildDecoded()
 
 // OpenHaldex app engine service (same UUID family as the OpenHaldex API service
 // 4f480001; the app finds this board by 4f480101, see docs in README).
@@ -39,7 +41,8 @@ constexpr uint16_t kMinNotifyIntervalMs = 20;  // max 50 Hz per selected PID
 constexpr uint16_t kDefaultTelemetryIntervalMs = 50;
 constexpr uint8_t kFilterCapacity = 32;
 constexpr uint8_t kQueueDepth = 64;
-constexpr uint32_t kFreshMs = 500;  // older forwarded/own values count as missing
+constexpr uint32_t kFreshMs = 500;
+constexpr uint32_t kUdsFreshMs = 1500;  // polled values arrive at ~5-20 Hz  // older forwarded/own values count as missing
 constexpr uint32_t kBleBootGuardMagic = 0x54454E47UL;  // "TENG"
 
 enum class BootPhase : uint8_t { Unknown = 0, Starting = 1, Running = 2, Failed = 3 };
@@ -184,7 +187,10 @@ void put16be(uint8_t* p, uint16_t v) {
 //  6   boost (gauge), 0.02 bar, uint8 (same scaling as 0004 byte 4)
 //  7   bit0 OpenHaldex link up, bit1 powertrain CAN fresh,
 //      bits 4-7 selector GE_Fahrstufe (5 P, 6 R, 7 N, 8 D, 9 S, 0 unknown)
-void buildDecoded(uint8_t out[5][8]) {
+// 0xFFFF0006 (ECU over OBD, big-endian): 0-1 ignition timing 0.01 deg int16
+//  (0x7FFF = none); 2-5 knock retard cyl 1-4, 0.1 deg int8 (0x7F = none);
+//  6 worst knock 0.1 deg int8; 7 bit0 timing fresh.
+void buildDecoded(uint8_t out[6][8]) {
   const uint32_t pids[4] = {kPidTelemetry, kPidChassis, kPidWheels, kPidEngine};
   bool linked = false;
   for (int i = 0; i < 4; i++) {
@@ -240,6 +246,24 @@ void buildDecoded(uint8_t out[5][8]) {
     selector = (uint8_t)lroundf(v) & 0x0F;
   }
   out[4][7] = (linked ? 0x01 : 0) | (pt_fresh ? 0x02 : 0) | (uint8_t)(selector << 4);
+
+  memset(out[5], 0, 8);
+  const bool timing = udsGet("timing_deg", v, kUdsFreshMs);
+  put16be(&out[5][0], timing ? (uint16_t)(int16_t)lroundf(v * 100.0f) : 0x7FFF);
+  float worst = 0.0f;
+  bool any = false;
+  const char* knock[4] = {"knock1_deg", "knock2_deg", "knock3_deg", "knock4_deg"};
+  for (int c = 0; c < 4; c++) {
+    if (udsGet(knock[c], v, kUdsFreshMs)) {
+      out[5][2 + c] = (uint8_t)(int8_t)constrain(lroundf(v * 10.0f), -127L, 126L);
+      worst = any ? fminf(worst, v) : v;
+      any = true;
+    } else {
+      out[5][2 + c] = 0x7F;
+    }
+  }
+  out[5][6] = any ? (uint8_t)(int8_t)constrain(lroundf(worst * 10.0f), -127L, 126L) : 0x7F;
+  out[5][7] = timing ? 0x01 : 0;
 }
 
 NimBLECharacteristic* g_engine_live = nullptr;
@@ -266,11 +290,12 @@ void putLe16(uint8_t* p, uint16_t v) {
 //  18-19 powertrain frames/s, u16           20-21 rpm frame age ms, u16 (cap 65534)
 //  22-23 board uptime s, u16
 //  24    selector GE_Fahrstufe: 5 P, 6 R, 7 N, 8 D, 9 S (added in 0.1.5, still layout 1)
-void buildEngineLive(uint8_t p[25]) {
+//  25-26 ignition timing 0.01 deg s16 (0x7FFF none)   27-30 knock cyl 1-4, 0.1 deg s8 (0x7F none) (0.1.6)
+void buildEngineLive(uint8_t p[31]) {
   static uint32_t last_ms = 0;
   static uint32_t last_frames = 0;
   static uint16_t fps = 0;
-  memset(p, 0, 25);
+  memset(p, 0, 31);
   p[0] = 1;
   float v;
   uint8_t flags = 0;
@@ -290,6 +315,11 @@ void buildEngineLive(uint8_t p[25]) {
   p[12] = ptGet("pedal_pct", v, kFreshMs) ? u8v(v, 2.0f, 0.0f) : 0xFF;
   p[13] = ptGet("gear", v, kFreshMs) ? (uint8_t)lroundf(v) : 0xFF;
   p[24] = ptGet("ge_selector", v, kFreshMs) ? (uint8_t)lroundf(v) : 0xFF;
+  putLe16(p + 25, udsGet("timing_deg", v, kUdsFreshMs) ? (uint16_t)(int16_t)lroundf(v * 100.0f) : 0x7FFF);
+  const char* knock[4] = {"knock1_deg", "knock2_deg", "knock3_deg", "knock4_deg"};
+  for (int c = 0; c < 4; c++) {
+    p[27 + c] = udsGet(knock[c], v, kUdsFreshMs) ? (uint8_t)(int8_t)constrain(lroundf(v * 10.0f), -127L, 126L) : 0x7F;
+  }
   p[14] = ptGet("coolant_c", v, kFreshMs) ? u8v(v, 1.0f, 40.0f) : 0xFF;
   p[15] = ptGet("oil_temp_c", v, kFreshMs) ? u8v(v, 1.0f, 40.0f) : 0xFF;
   p[16] = ptGet("iat_c", v, kFreshMs) ? u8v(v, 1.0f, 40.0f) : 0xFF;
@@ -330,7 +360,7 @@ class EngineLiveCallbacks final : public NimBLECharacteristicCallbacks {
   }
   void onRead(NimBLECharacteristic* c, NimBLEConnInfo& info) override {
     (void)info;
-    uint8_t p[25];
+    uint8_t p[31];
     buildEngineLive(p);
     c->setValue(p, sizeof(p));
   }
@@ -427,12 +457,13 @@ void telemetryTask(void*) {
   Packet p = {};
   uint32_t last_decoded = 0;
   uint32_t last_engine = 0;
-  constexpr uint32_t kDecodedPids[5] = {kPidTelemetry, kPidChassis, kPidWheels, kPidEngine, kPidPowertrain};
+  constexpr uint32_t kDecodedPids[6] = {kPidTelemetry, kPidChassis, kPidWheels, kPidEngine, kPidPowertrain,
+                                        kPidIgnition};
   for (;;) {
     const uint32_t now = millis();
     if (g_engine_live && g_engine_subscribers > 0 && (now - last_engine) >= kEngineLiveIntervalMs) {
       last_engine = now;
-      uint8_t live[25];
+      uint8_t live[31];
       buildEngineLive(live);
       if (g_engine_live->notify(live, sizeof(live))) {
         g_engine_notified++;
@@ -440,9 +471,9 @@ void telemetryTask(void*) {
     }
     if (g_subscribed && (now - last_decoded) >= kMinNotifyIntervalMs) {
       last_decoded = now;
-      uint8_t out[5][8];
+      uint8_t out[6][8];
       buildDecoded(out);
-      for (int i = 0; i < 5; i++) {
+      for (int i = 0; i < 6; i++) {
         queuePacket(kDecodedPids[i], out[i], 8);
       }
     }

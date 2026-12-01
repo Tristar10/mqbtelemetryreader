@@ -5,7 +5,7 @@ port and (eventually) feeds it to RaceChrono alongside OpenHaldex-S3.
 
 Target car: Audi 8S TT, Simos18.10. Hardware: LilyGo T-2CAN (ESP32-S3).
 
-## Status: v0.1.5 - no Wi-Fi AP: app (BLE) and USB serial instead of the web page
+## Status: v0.1.6 - no Wi-Fi AP: app (BLE) and USB serial instead of the web page
 
 Role (agreed 2026-11-29): this board is the **single RaceChrono device**.
 RaceChrono accepts only one DIY BLE device, and this board doesn't control the
@@ -84,6 +84,29 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
   | 24 | selector GE_Fahrstufe: 5 P, 6 R, 7 N, 8 D, 9 S (0.1.5+) |
 
   The app side lives in OpenHaldex-S3 `ios/`.
+
+## ECU polling over OBD (v0.1.6, untested in the car)
+
+Ignition timing and knock aren't broadcast, so they're read from the ECU with
+UDS 0x22 through the **OBD port on channel A** (MCP2515), while the powertrain
+tap on channel B stays listen-only. `src/uds_poll.cpp`: single-frame requests
+to 0x7E0, one in flight, only with ignition on, MCP2515 in one-shot mode (an
+unanswered frame is dropped, never retransmitted), backs off to ~1 request/s
+when the ECU doesn't answer, MCP2515 put to sleep before parked sleep.
+
+| OBD port | T-2CAN |
+|---|---|
+| Pin 6 (CAN-H) | CANHA |
+| Pin 14 (CAN-L) | CANLA |
+| Pin 4/5 (ground) | SGNDA |
+
+Polled: 0x2004 timing average, 0x200A-0x200D knock retard cyl 1-4 (s16 / 100
+deg). Outputs: RaceChrono PID 0xFFFF0006 (0-1 timing 0.01 deg s16, 2-5 knock
+cyl 1-4 0.1 deg s8, 6 worst knock, 7 bit0 timing fresh; missing 0x7FFF/0x7F),
+app live bytes 25-30 (same scaling, little-endian timing), cockpit ch 32 timing,
+ch 33 worst knock. API: `GET|POST /api/uds` (status, `{"enabled":false}`),
+`POST /api/uds/read?did=0x2004`, `POST /api/uds/scan?from=0x1000&to=0x10FF`
+(finds DIDs that answer, e.g. to look for an oil pressure value).
 
 ## Wiring
 

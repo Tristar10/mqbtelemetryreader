@@ -9,6 +9,9 @@
 //   GET  /api/events          changes of gear candidates / ignition (ring of 256)
 //   POST /api/events/clear    clear events, reset min/max
 //   POST /api/sniff?s=15      listen N s (1-60), list every CAN ID with rate and last bytes
+//   GET  /api/uds             ECU polling status; POST {"enabled":bool} turns it on/off
+//   POST /api/uds/read?did=0x2004            one ReadDataByIdentifier, raw answer
+//   POST /api/uds/scan?from=0x1000&to=0x10FF which DIDs answer (max 1024 per call)
 //   GET  /api/wifi            MMI hotspot link status
 //   POST /api/wifi            {"ssid":"..","pass":"..","target":""} store hotspot, rejoin
 

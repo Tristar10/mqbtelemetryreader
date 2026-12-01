@@ -8,6 +8,7 @@
 
 #include "config.h"
 #include "pt_listen.h"
+#include "uds_poll.h"
 
 // Parked sleep, modelled on OpenHaldex-S3 power.cpp (same board, same wake pin).
 //
@@ -86,6 +87,7 @@ static void enterSleep(const char* reason) {
   Serial.printf("Parked sleep (%s), wake on CAN activity\n", reason);
   Serial.flush();
   WiFi.mode(WIFI_OFF);
+  udsPollPark();  // MCP2515 to sleep so it doesn't ACK on the OBD bus while parked
   twai_stop();
   twai_driver_uninstall();
 

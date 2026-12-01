@@ -14,6 +14,7 @@
 #include "api.h"
 #include "mmi_link.h"
 #include "power.h"
+#include "uds_poll.h"
 #include "pt_listen.h"
 #include "rc_ble.h"
 #include "selftest.h"
@@ -209,6 +210,7 @@ void setup() {
   rcBleInit();
   ptSetFrameHook(rcBleOnCanFrame);
   ptListenStart();
+  udsPollStart();  // channel A (MCP2515) -> OBD port, after the boot-time park
 #endif
 
 #if ENABLE_WEB_AP

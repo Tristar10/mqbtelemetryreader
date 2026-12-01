@@ -6,6 +6,7 @@
 #include <math.h>
 
 #include "pt_listen.h"
+#include "uds_poll.h"
 
 // Virtual cockpit sender, ported from OpenHaldex-S3 mmi_link.cpp (docs/MMI_LINK.md).
 // Same transport: join the MMI hotspot as STA, find the head unit's receiver
@@ -42,6 +43,8 @@ enum : uint16_t {
   CH_OIL_PRESS = 18,     // bar
   CH_ENGINE_TORQUE = 30, // Nm, MO_Mom_Ist_Summe (new; ch 4 stays DSG input torque)
   CH_SELECTOR = 31,      // GE_Fahrstufe: 5 P, 6 R, 7 N, 8 D, 9 S (new)
+  CH_TIMING = 32,        // deg, ignition timing average (ECU over OBD, 0x2004)
+  CH_KNOCK = 33,         // deg, worst knock retard of cylinders 1-4 (0x200A-D)
 };
 
 WiFiUDP g_udp;
@@ -119,6 +122,22 @@ size_t buildDatagram(uint8_t* buf, uint16_t seq) {
   len = addIfFresh(buf, len, count, CH_OIL_PRESS, "oil_press_bar");
   len = addIfFresh(buf, len, count, CH_ENGINE_TORQUE, "torque_nm");
   len = addIfFresh(buf, len, count, CH_SELECTOR, "ge_selector");
+  float v;
+  if (udsGet("timing_deg", v, 1500)) {
+    len = addValue(buf, len, count, CH_TIMING, v);
+  }
+  const char* knock[4] = {"knock1_deg", "knock2_deg", "knock3_deg", "knock4_deg"};
+  bool any = false;
+  float worst = 0;
+  for (const char* k : knock) {
+    if (udsGet(k, v, 1500)) {
+      worst = any ? fminf(worst, v) : v;
+      any = true;
+    }
+  }
+  if (any) {
+    len = addValue(buf, len, count, CH_KNOCK, worst);
+  }
   buf[11] = count;
   g_last_count = count;
   return len;
@@ -271,7 +290,7 @@ void mmiLinkTick() {
 
   readIncoming(gateway);
 
-  uint8_t buf[12 + 6 * 12];
+  uint8_t buf[12 + 6 * 16];  // 13 channels today
   const size_t len = buildDatagram(buf, seq);
   if (g_udp.beginPacket(gateway, g_port) == 1) {
     g_udp.write(buf, len);
