@@ -33,6 +33,13 @@
 #define AP_SSID "MQBTelemetry"
 #define AP_PASSWORD "mqbtelemetry"
 
+// Wi-Fi access point + web test page. Off in the powertrain build: the app
+// (BLE API) and USB serial ("API GET /api/status") replace it, and without the
+// AP the radio is free to sit on OpenHaldex's / the MMI hotspot's channel.
+#ifndef ENABLE_WEB_AP
+#define ENABLE_WEB_AP ENABLE_OBD_POLLING
+#endif
+
 // Parked sleep (powertrain build). See src/power.cpp.
 #ifndef SLEEP_ENABLED
 #define SLEEP_ENABLED (!ENABLE_OBD_POLLING)

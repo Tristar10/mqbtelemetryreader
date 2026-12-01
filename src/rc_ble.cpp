@@ -5,6 +5,7 @@
 #include <esp_system.h>
 #include <math.h>
 
+#include "ble_api.h"
 #include "espnow_rx.h"
 #include "mmi_link.h"
 #include "pt_listen.h"
@@ -375,6 +376,7 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
   void onDisconnect(NimBLEServer* server, NimBLEConnInfo& info, int reason) override {
     (void)reason;
     subscriberChanged(info.getConnHandle(), false);
+    bleApiOnDisconnect(info.getConnHandle());
     if (server->getConnectedCount() == 0) {
       g_engine_subscribers = 0;
     }
@@ -510,6 +512,10 @@ bool startBle() {
     return false;
   }
   g_engine_live->setCallbacks(&g_engine_cb);
+  if (!bleApiAttach(server, engine)) {
+    g_status = "BLE API create failed";
+    return false;
+  }
 
   NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
   NimBLEAdvertisementData data;
@@ -578,4 +584,5 @@ void rcBleWriteStatusJson(JsonObject out) {
   out["dropped"] = g_dropped;
   out["appSubscribers"] = (int)g_engine_subscribers;
   out["appNotified"] = g_engine_notified;
+  out["apiRequests"] = bleApiRequests();
 }

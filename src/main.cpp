@@ -11,6 +11,7 @@
 #include "config.h"
 #include "espnow_rx.h"
 #include "obd_can.h"
+#include "api.h"
 #include "mmi_link.h"
 #include "power.h"
 #include "pt_listen.h"
@@ -88,7 +89,7 @@ $('stat').onclick=async()=>{
   $('out').textContent=JSON.stringify(j,null,2);
 };
 $('savewifi').onclick=async()=>{
-  const b=new URLSearchParams({ssid:$('ssid').value,pass:$('pass').value,target:$('target').value});
+  const b=JSON.stringify({ssid:$('ssid').value,pass:$('pass').value,target:$('target').value});
   const j=await (await fetch('/api/wifi',{method:'POST',body:b})).json();
   $('out').textContent=JSON.stringify(j,null,2);
 };
@@ -124,14 +125,9 @@ static void handleStatus() {
 }
 
 static void handleWifi() {
-  JsonDocument doc;
-  const bool ok = mmiLinkConfigure(server.arg("ssid"), server.arg("pass"), server.arg("target"));
-  doc["ok"] = ok;
-  if (!ok) {
-    doc["error"] = "target must be an IP address or blank";
-  }
-  mmiLinkWriteStatusJson(doc["mmi"].to<JsonObject>());
-  sendJson(doc);
+  ApiResponse r;
+  apiDispatch("POST", "/api/wifi", "", server.arg("plain"), r);
+  server.send(r.code, r.type, r.body);
 }
 
 static void handleLive() {
@@ -215,15 +211,20 @@ void setup() {
   ptListenStart();
 #endif
 
-  // AP for the test page; STA side (not joined yet) carries ESP-NOW.
+#if ENABLE_WEB_AP
+  // AP for the test page; STA side carries ESP-NOW and the MMI link.
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, AP_PASSWORD);
   Serial.printf("AP %s ready at %s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
+#else
+  WiFi.mode(WIFI_STA);  // no AP: app over BLE, diagnostics over USB serial
+#endif
 #if !ENABLE_OBD_POLLING
   espnowRxStart();
   mmiLinkInit();
 #endif
 
+#if ENABLE_WEB_AP
   server.on("/", HTTP_GET, [] { server.send_P(200, "text/html", k_index_html); });
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/live", HTTP_GET, handleLive);
@@ -237,6 +238,7 @@ void setup() {
   server.on("/api/wifi", HTTP_POST, handleWifi);
 #endif
   server.begin();
+#endif
 #if !ENABLE_OBD_POLLING
   powerStart();
 #endif
@@ -244,8 +246,32 @@ void setup() {
 
 // Flasher support: scripts/flash.py writes this line on USB serial and the board
 // reboots straight into the ROM download mode, so no BOOT/RESET buttons.
+// Also: "API <METHOD> <path[?query]> [json body]" runs the JSON API and prints
+// "API-RESP <code> <json>" (USB diagnostics now that there is no web page), and
+// "CSV OFF" / "CSV ON" pauses the 10 Hz value lines.
+static bool g_csv = true;
+
+static void runSerialApi(const char* line) {
+  String l(line + 4);
+  const int sp1 = l.indexOf(' ');
+  if (sp1 < 0) {
+    Serial.println("API-RESP 400 {\"error\":\"usage: API GET /api/status\"}");
+    return;
+  }
+  const String method = l.substring(0, sp1);
+  String rest = l.substring(sp1 + 1);
+  const int sp2 = rest.indexOf(' ');
+  const String target = sp2 >= 0 ? rest.substring(0, sp2) : rest;
+  const String body = sp2 >= 0 ? rest.substring(sp2 + 1) : String();
+  const int q = target.indexOf('?');
+  ApiResponse r;
+  apiDispatch(method, q >= 0 ? target.substring(0, q) : target, q >= 0 ? target.substring(q + 1) : String(), body, r);
+  Serial.printf("API-RESP %d ", r.code);
+  Serial.println(r.body);
+}
+
 static void handleSerialCommands() {
-  static char buf[32];
+  static char buf[256];
   static size_t len = 0;
   while (Serial.available()) {
     const char c = (char)Serial.read();
@@ -261,6 +287,12 @@ static void handleSerialCommands() {
         REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
         esp_restart();
 #endif
+      } else if (strncmp(buf, "API ", 4) == 0) {
+        runSerialApi(buf);
+      } else if (strcmp(buf, "CSV OFF") == 0) {
+        g_csv = false;
+      } else if (strcmp(buf, "CSV ON") == 0) {
+        g_csv = true;
       }
       len = 0;
     } else if (len < sizeof(buf) - 1) {
@@ -272,14 +304,16 @@ static void handleSerialCommands() {
 }
 
 void loop() {
+#if ENABLE_WEB_AP
   server.handleClient();
+#endif
   handleSerialCommands();
 #if !ENABLE_OBD_POLLING
   espnowRxTick();
   mmiLinkTick();
   // CSV of decoded values on USB serial at 10 Hz.
   static uint32_t last_print = 0;
-  if (millis() - last_print >= 100) {
+  if (g_csv && millis() - last_print >= 100) {
     last_print = millis();
     ptPrintSerialLine();
   }

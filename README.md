@@ -5,7 +5,7 @@ port and (eventually) feeds it to RaceChrono alongside OpenHaldex-S3.
 
 Target car: Audi 8S TT, Simos18.10. Hardware: LilyGo T-2CAN (ESP32-S3).
 
-## Status: v0.1.0 - powertrain tap verified; RaceChrono hub, cockpit sender, app service
+## Status: v0.1.3 - no Wi-Fi AP: app (BLE) and USB serial instead of the web page
 
 Role (agreed 2026-11-29): this board is the **single RaceChrono device**.
 RaceChrono accepts only one DIY BLE device, and this board doesn't control the
@@ -42,8 +42,19 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
 - Web page: **Start live**, **Listen 15 s**, **Status** (BLE, ESP-NOW link,
   free internal RAM). USB serial: 10 Hz CSV.
 
+- **No access point / web page** in the powertrain build (`ENABLE_WEB_AP 0`):
+  the radio stays free for ESP-NOW and the MMI hotspot. Same JSON API over:
+  - **BLE** (app): engine service `4f480101`, write `4f480102`, notify
+    `4f480103`, framing identical to OpenHaldex `ble_api.cpp`
+    (`[flags: bit0 first, bit1 last][bytes]`, request `"<id> <METHOD> <path>\n<body>"`,
+    response `"<id> <code> <type>\n<body>"`).
+  - **USB serial**: type `API GET /api/status` (or `API POST /api/sniff?s=15`,
+    `API POST /api/wifi {"ssid":"..","pass":"..","target":""}`); reply line
+    `API-RESP <code> <json>`. `CSV OFF` / `CSV ON` pause the 10 Hz value lines.
+  - Endpoints: `GET /api/status`, `GET /api/live`, `POST /api/sniff?s=N`,
+    `GET|POST /api/wifi`.
 - **Virtual cockpit (MMI)** sender (`src/mmi_link.cpp`): joins the MMI hotspot
-  (set SSID/password on the web page, "Cockpit (MMI hotspot)"), finds the head
+  (set SSID/password with `POST /api/wifi` from the app or USB serial), finds the head
   unit in UDP 49153-49162 and streams TTG1 at 20 Hz as **sender key 1**, same
   protocol as OpenHaldex `docs/MMI_LINK.md`. Channels, only while fresh
   (< 500 ms): 1 rpm, 3 pedal %, 5 coolant, 6 oil, 7 IAT degC, 8 boost kPa
