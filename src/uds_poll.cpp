@@ -43,6 +43,7 @@ MCP2515 g_mcp(MCP2515_CS_PIN, 10000000, &SPI);
 SemaphoreHandle_t g_bus_lock = nullptr;  // poll task vs API requests (read/scan)
 
 struct PollDid {
+  uint8_t ecu;      // 0 engine (0x7E0/0x7E8), 1 gearbox (0x7E1/0x7E9)
   uint16_t did;
   const char* key;  // uds store key (k_keys) or pt_listen key (ptInject)
   uint8_t len;      // data bytes
@@ -52,28 +53,25 @@ struct PollDid {
 };
 // clang-format off
 const PollDid k_dids[] = {
-  //  did     key            len sign  scale                    offset
-  {0x2004, "timing_deg",     2, true,  0.01f,                   0.0f},   // 0
-  {0x200A, "knock1_deg",     2, true,  0.01f,                   0.0f},   // 1
-  {0x200B, "knock2_deg",     2, true,  0.01f,                   0.0f},   // 2
-  {0x200C, "knock3_deg",     2, true,  0.01f,                   0.0f},   // 3
-  {0x200D, "knock4_deg",     2, true,  0.01f,                   0.0f},   // 4
-  {0xF40C, "rpm",            2, false, 0.25f,                   0.0f},   // 5
-  {0x39C0, "map_kpa",        2, false, 0.1f,                    0.0f},   // 6  absolute
-  {0x1070, "pedal_pct",      2, false, 1.0f / 10.24f,           0.0f},   // 7
-  {0x437C, "torque_nm",      2, true,  0.1f,                    0.0f},   // 8
-  {0x1001, "iat_c",          1, false, 0.75f,                 -48.0f},   // 9
-  {0xF405, "coolant_c",      1, false, 1.0f,                  -40.0f},   // 10 OBD PID 05
-  {0x13CA, "ambient_kpa",    2, false, 1.0f / 120.60176665439f, 0.0f}, // 11
-  {0xF45C, "oil_temp_c",     1, false, 1.0f,                  -40.0f},   // 12 OBD PID 5C
+  // ecu did     key            len sign  scale                    offset
+  {0, 0x2004, "timing_deg",     2, true,  0.01f,                   0.0f},   // 0
+  {0, 0x200A, "knock1_deg",     2, true,  0.01f,                   0.0f},   // 1
+  {0, 0x200B, "knock2_deg",     2, true,  0.01f,                   0.0f},   // 2
+  {0, 0x200C, "knock3_deg",     2, true,  0.01f,                   0.0f},   // 3
+  {0, 0x200D, "knock4_deg",     2, true,  0.01f,                   0.0f},   // 4
+  {0, 0x39C0, "map_kpa",        2, false, 0.1f,                    0.0f},   // 5  absolute
+  {0, 0x437C, "torque_nm",      2, true,  0.1f,                    0.0f},   // 6
+  {0, 0x13CA, "ambient_kpa",    2, false, 1.0f / 120.60176665439f, 0.0f},   // 7
 };
 // clang-format on
 constexpr size_t k_did_count = sizeof(k_dids) / sizeof(k_dids[0]);
+constexpr int8_t k_map_index = 5;
 constexpr int8_t ROT = -1;  // next entry of k_rotation
 #if OBD_ON_B
-// rpm / MAP / timing in 3 of every 4 slots, the rest rotate.
-const int8_t k_sequence[] = {5, 6, 0, 7, 5, 6, 0, 8, 5, 6, 0, ROT};
-const int8_t k_rotation[] = {1, 9, 2, 10, 3, 11, 4, 12};
+// rpm, pedal, temperatures come from OpenHaldex (ESP-NOW), not polled.
+// MAP / timing in 2 of every 3 slots, the rest rotate.
+const int8_t k_sequence[] = {5, 0, 6, 5, 0, ROT};
+const int8_t k_rotation[] = {1, 2, 7, 3, 4};
 #else
 // Tap supplies the rest: timing every other request, each knock cylinder every 8th.
 const int8_t k_sequence[] = {0, 1, 0, 2, 0, 3, 0, 4};
@@ -101,6 +99,15 @@ uint32_t g_last_rtt = 0;
 uint32_t g_last_answer_ms = 0;
 uint8_t g_last_nrc = 0;
 uint32_t g_fails_in_row = 0;
+uint32_t g_foreign = 0;  // answers to someone else's requests
+// Target of the request in flight (set under g_bus_lock): engine or gearbox.
+uint32_t g_tx_id = ECU_REQUEST_ID;
+uint32_t g_rx_id = ECU_RESPONSE_ID;
+
+void target(uint8_t ecu) {
+  g_tx_id = ecu ? TCU_REQUEST_ID : ECU_REQUEST_ID;
+  g_rx_id = ecu ? TCU_RESPONSE_ID : ECU_RESPONSE_ID;
+}
 
 int keyIndex(const char* key) {
   for (size_t i = 0; i < k_key_count; i++) {
@@ -134,7 +141,7 @@ void recoverBus() {
 
 bool sendFrame(const uint8_t* data, uint8_t len) {
   twai_message_t m = {};
-  m.identifier = ECU_REQUEST_ID;
+  m.identifier = g_tx_id;
   m.data_length_code = 8;
   m.ss = 1;  // single shot: nobody ACKs (car asleep) -> dropped, not retried
   memset(m.data, ISOTP_PAD, 8);
@@ -163,7 +170,7 @@ bool recvFrame(struct can_frame& f, uint32_t deadline) {
     if (twai_receive(&m, pdMS_TO_TICKS(left)) != ESP_OK) {
       return false;
     }
-    if (!m.extd && !m.rtr && m.identifier == ECU_RESPONSE_ID && m.data_length_code >= 1) {
+    if (!m.extd && !m.rtr && m.identifier == g_rx_id && m.data_length_code >= 1) {
       f.can_id = m.identifier;
       f.can_dlc = m.data_length_code;
       memcpy(f.data, m.data, 8);
@@ -189,7 +196,7 @@ bool mcpStart() {
   const MCP2515::RXF filters[] = {MCP2515::RXF0, MCP2515::RXF1, MCP2515::RXF2,
                                   MCP2515::RXF3, MCP2515::RXF4, MCP2515::RXF5};
   for (MCP2515::RXF f : filters) {
-    g_mcp.setFilter(f, false, ECU_RESPONSE_ID);
+    g_mcp.setFilter(f, false, f == MCP2515::RXF1 ? TCU_RESPONSE_ID : ECU_RESPONSE_ID);
   }
   // autowp-mcp2515 setNormalOneShotMode() always returns ERROR_FAIL: it compares
   // CANSTAT.OPMOD (0xE0) against the OSM bit (0x08). Enter normal mode with the
@@ -209,7 +216,7 @@ void drain() {
 
 bool sendFrame(const uint8_t* data, uint8_t len) {
   struct can_frame f = {};
-  f.can_id = ECU_REQUEST_ID;
+  f.can_id = g_tx_id;
   f.can_dlc = 8;
   memset(f.data, ISOTP_PAD, 8);
   memcpy(f.data, data, len);
@@ -223,7 +230,7 @@ bool sendFrame(const uint8_t* data, uint8_t len) {
 bool recvFrame(struct can_frame& f, uint32_t deadline) {
   while ((int32_t)(deadline - millis()) > 0) {
     if (g_mcp.readMessage(&f) == MCP2515::ERROR_OK) {
-      if (f.can_id == ECU_RESPONSE_ID && f.can_dlc >= 1) {
+      if (f.can_id == g_rx_id && f.can_dlc >= 1) {
         return true;
       }
       continue;
@@ -279,6 +286,12 @@ size_t udsRequest(const uint8_t* req, uint8_t req_len, uint8_t* resp, size_t res
       len = got;
     } else {
       continue;  // stray flow control / consecutive frame
+    }
+    // Another tester on the OBD port (seen: mode 01 traffic answered on 0x7E9):
+    // only an answer to our service counts.
+    if (len == 0 || (resp[0] != (uint8_t)(req[0] + 0x40) && !(len >= 2 && resp[0] == 0x7F && resp[1] == req[0]))) {
+      g_foreign++;
+      continue;
     }
     if (len >= 3 && resp[0] == 0x7F && resp[2] == 0x78) {
       deadline = millis() + 1000;  // response pending
@@ -379,14 +392,17 @@ void pollTask(void*) {
     const uint8_t req[3] = {0x22, (uint8_t)(p.did >> 8), (uint8_t)p.did};
     uint8_t resp[16];
     xSemaphoreTake(g_bus_lock, portMAX_DELAY);
+    target(p.ecu);
     const size_t n = udsRequest(req, 3, resp, sizeof(resp), 100);
     xSemaphoreGive(g_bus_lock);
     if (n >= (size_t)(3 + p.len) && resp[0] == 0x62 && resp[1] == req[1] && resp[2] == req[2]) {
       store(p.key, decodeDid(p, resp + 3));
 #if OBD_ON_B
-      ptInject("kl15", 1.0f);
+      if (p.ecu == 0) {
+        ptInject("kl15", 1.0f);
+      }
       ptNoteFrame();
-      if (idx == 6) {
+      if (idx == k_map_index) {
         derive();
       }
 #endif
@@ -481,6 +497,7 @@ void udsWriteStatusJson(JsonObject out) {
   out["polling"] = g_enabled && g_mcp_ok && !g_parked && (OBD_ON_B || ignitionOn());
   out["ecuAnswering"] = ignitionOn();
   out["failsInRow"] = g_fails_in_row;
+  out["foreignAnswers"] = g_foreign;
   JsonArray dropped = out["droppedDids"].to<JsonArray>();
   for (size_t i = 0; i < k_did_count; i++) {
     if (g_rejects[i] >= 3) {
@@ -507,7 +524,7 @@ static void hexInto(String& s, const uint8_t* d, size_t n) {
   }
 }
 
-void udsReadDid(uint16_t did, JsonObject out) {
+void udsReadDid(uint8_t ecu, uint16_t did, JsonObject out) {
   char buf[8];
   snprintf(buf, sizeof(buf), "0x%04X", did);
   out["did"] = buf;
@@ -517,7 +534,9 @@ void udsReadDid(uint16_t did, JsonObject out) {
   }
   const uint8_t req[3] = {0x22, (uint8_t)(did >> 8), (uint8_t)did};
   uint8_t resp[64];
+  out["ecu"] = ecu ? "gearbox" : "engine";
   xSemaphoreTake(g_bus_lock, portMAX_DELAY);
+  target(ecu);
   const size_t n = udsRequest(req, 3, resp, sizeof(resp), 200);
   xSemaphoreGive(g_bus_lock);
   if (n == 0) {
@@ -530,7 +549,7 @@ void udsReadDid(uint16_t did, JsonObject out) {
   out["ok"] = resp[0] == 0x62;
 }
 
-void udsScan(uint16_t from, uint16_t to, JsonObject out) {
+void udsScan(uint8_t ecu, uint16_t from, uint16_t to, JsonObject out) {
   if (!g_mcp_ok) {
     out["error"] = "mcp2515_not_ready";
     return;
@@ -541,19 +560,24 @@ void udsScan(uint16_t from, uint16_t to, JsonObject out) {
   }
   JsonArray found = out["found"].to<JsonArray>();
   uint32_t timeouts = 0;
+  uint32_t answered = 0;
   for (uint32_t did = from; did <= to; did++) {
     const uint8_t req[3] = {0x22, (uint8_t)(did >> 8), (uint8_t)did};
     uint8_t resp[64];
     xSemaphoreTake(g_bus_lock, portMAX_DELAY);
-    const size_t n = udsRequest(req, 3, resp, sizeof(resp), 100);
+    target(ecu);
+    const size_t n = udsRequest(req, 3, resp, sizeof(resp), 30);
     xSemaphoreGive(g_bus_lock);
     if (n == 0) {
-      if (++timeouts > 20) {
+      // Some controllers (DQ381 TCU) ignore unsupported DIDs instead of
+      // answering 7F 22 31: only give up if nothing at all answers.
+      if (++timeouts > 40 && answered == 0) {
         out["error"] = "ECU not answering (OBD wired? ignition on?)";
         break;
       }
       continue;
     }
+    answered++;
     if (resp[0] == 0x62) {
       JsonObject o = found.add<JsonObject>();
       char b[8];

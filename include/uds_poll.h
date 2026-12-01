@@ -12,5 +12,5 @@ bool udsGet(const char* key, float& value, uint32_t maxAgeMs);
 void udsSetEnabled(bool on);
 void udsWriteLiveJson(JsonObject out);
 void udsWriteStatusJson(JsonObject out);
-void udsReadDid(uint16_t did, JsonObject out);
-void udsScan(uint16_t from, uint16_t to, JsonObject out);
+void udsReadDid(uint8_t ecu, uint16_t did, JsonObject out);  // ecu 0 engine, 1 gearbox
+void udsScan(uint8_t ecu, uint16_t from, uint16_t to, JsonObject out);

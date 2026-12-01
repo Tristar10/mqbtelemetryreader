@@ -42,6 +42,9 @@
 // Engine ECU (Simos18) physical diagnostic addressing on the OBD port.
 #define ECU_REQUEST_ID 0x7E0
 #define ECU_RESPONSE_ID 0x7E8
+// Gearbox (S tronic TCU) physical addressing.
+#define TCU_REQUEST_ID 0x7E1
+#define TCU_RESPONSE_ID 0x7E9
 
 // ISO-TP padding byte for outgoing frames.
 #define ISOTP_PAD 0xAA

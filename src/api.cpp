@@ -92,13 +92,13 @@ void apiDispatch(const String& method, const String& path, const String& query, 
     return;
   }
   if (method == "POST" && path == "/api/uds/read") {
-    udsReadDid((uint16_t)queryHex(query, "did", 0x2004), doc.to<JsonObject>());
+    udsReadDid(query.indexOf("ecu=tcu") >= 0 ? 1 : 0, (uint16_t)queryHex(query, "did", 0x2004), doc.to<JsonObject>());
     finish(doc, out);
     return;
   }
   if (method == "POST" && path == "/api/uds/scan") {
     const uint32_t from = queryHex(query, "from", 0x1000);
-    udsScan((uint16_t)from, (uint16_t)queryHex(query, "to", from + 255), doc.to<JsonObject>());
+    udsScan(query.indexOf("ecu=tcu") >= 0 ? 1 : 0, (uint16_t)from, (uint16_t)queryHex(query, "to", from + 255), doc.to<JsonObject>());
     finish(doc, out);
     return;
   }

@@ -307,6 +307,32 @@ static void handleSerialCommands() {
   }
 }
 
+#if OBD_ON_B
+// Values OpenHaldex already decodes on the chassis bus (OHT1 over ESP-NOW,
+// layouts in OpenHaldex-S3 docs/RACECHRONO_BLE.md) go into the value store
+// instead of being polled over OBD. Temperatures: byte 0 = not read yet.
+static void injectOpenHaldex() {
+  static uint32_t last = 0;
+  if (millis() - last < 50) {
+    return;
+  }
+  last = millis();
+  uint8_t p[8];
+  if (espnowRxGet(0xFFFF0001, p, 200)) {
+    ptInject("rpm", (float)((p[2] << 8) | p[3]));
+    ptInject("pedal_pct", p[4] * 100.0f / 255.0f);
+  }
+  if (espnowRxGet(0xFFFF0004, p, 200)) {
+    const char* keys[3] = {"coolant_c", "oil_temp_c", "iat_c"};
+    for (int i = 0; i < 3; i++) {
+      if (p[i] != 0) {
+        ptInject(keys[i], p[i] - 40.0f);
+      }
+    }
+  }
+}
+#endif
+
 void loop() {
 #if ENABLE_WEB_AP
   server.handleClient();
@@ -314,6 +340,9 @@ void loop() {
   handleSerialCommands();
 #if !ENABLE_OBD_POLLING
   espnowRxTick();
+#if OBD_ON_B
+  injectOpenHaldex();
+#endif
   mmiLinkTick();
   // CSV of decoded values on USB serial at 10 Hz.
   static uint32_t last_print = 0;
