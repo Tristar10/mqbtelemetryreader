@@ -319,6 +319,7 @@ static void injectOpenHaldex() {
   last = millis();
   uint8_t p[8];
   if (espnowRxGet(0xFFFF0001, p, 200)) {
+    ptInject("speed_kmh", ((p[0] << 8) | p[1]) / 100.0f);
     ptInject("rpm", (float)((p[2] << 8) | p[3]));
     ptInject("pedal_pct", p[4] * 100.0f / 255.0f);
   }

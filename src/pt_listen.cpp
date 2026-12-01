@@ -57,6 +57,8 @@ static const pt_signal_t k_signals[] = {
   // Klemmen_Status_01 (4 bytes), ignition for parked sleep. Same decode as
   // OpenHaldex power.cpp; whether the gateway routes it to the powertrain bus
   // is unconfirmed, the engine frames are the fallback.
+  // OBD build: vehicle speed from OpenHaldex OHT1 PID 1 (bytes 0-1 / 100).
+  {"speed_kmh",    {0,    "OH_speed",                0, 16, 1, 0, 0.01f,   0.0f,   0,    655,     "km/h",-1}},
   {"kl15",         {960,  "ZAS_Kl_15",               17,  1, 1, 0, 1.0f,    0.0f,   0,    1,       "",    -1}, 0, false, true},
 };
 // clang-format on

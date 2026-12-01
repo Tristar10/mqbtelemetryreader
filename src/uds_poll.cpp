@@ -568,6 +568,7 @@ void udsReadMany(uint8_t ecu, const String& list, JsonObject out) {
   out["t"] = millis();
   JsonObject v = out["v"].to<JsonObject>();
   uint32_t timeouts = 0;
+  uint32_t silent = 0;
   int at = 0;
   while (at < (int)list.length()) {
     int comma = list.indexOf(',', at);
@@ -590,7 +591,13 @@ void udsReadMany(uint8_t ecu, const String& list, JsonObject out) {
       v[k] = hex;
     } else if (n == 0) {
       timeouts++;
+      if (++silent >= 5) {  // controller asleep: don't hold the bus and the caller
+        out["aborted"] = "not answering";
+        break;
+      }
+      continue;
     }
+    silent = 0;
   }
   out["timeouts"] = timeouts;
   out["ms"] = millis() - (uint32_t)out["t"];
