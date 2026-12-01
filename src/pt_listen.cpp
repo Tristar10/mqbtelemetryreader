@@ -34,17 +34,19 @@ static const pt_signal_t k_signals[] = {
   // 8S TT sends raw 248 (9.92 bar) constantly, engine off and idling: no
   // oil pressure sensor value on this car. Kept so a real value would show.
   {"oil_press_bar",{263,  "MO_Oeldruck",             16,  8, 1, 0, 0.04f,   0.0f,   0,    10,      "bar", -1}, 248, false},
-  {"gear",         {263,  "MO_Istgang",               8,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}, 0, false, true},
+  {"mo_actual_gear",{263, "MO_Istgang",               8,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}, 0, false, true},
   {"pedal_pct",    {289,  "MO_Fahrpedalrohwert_01",  12,  8, 1, 0, 0.4f,    0.0f,   0,    101.6f,  "%",   -1}},
   {"map_rel_mbar", {289,  "MO_rel_Saugrohrdruck",    30,  6, 1, 0, 18.0f,   0.0f,   0,    1116,    "mbar",-1}},
   {"iat_c",        {1600, "MO_Ansaugluft_Temp",       8,  8, 1, 0, 0.75f, -48.0f,  -48,   141.75f, "C",   -1}},
   {"oil_temp_c",   {1600, "MO_Oel_Temp",             16,  8, 1, 0, 1.0f,  -60.0f,  -60,   192,     "C",   -1}},
   {"coolant_c",    {1600, "MO_Kuehlmittel_Temp",     24,  8, 1, 0, 0.75f, -48.0f,  -48,   141.75f, "C",   -1}},
-  // Gear investigation (v0.1.2): MO_Istgang reads 0 on the 8S TT (S tronic);
-  // these candidates are logged so a drive in P/R/N/D/S and gears 1-6 shows
-  // which one carries the gear and how it's encoded.
+  // Gear (car test 2026-11-30, S tronic): MO_Istgang/MO_Sollgang stay 0 and
+  // MO_Gangposition stays 14. The gearbox's Getriebe_11 carries it:
+  //   GE_Fahrstufe (selector): 5 P, 6 R, 7 N, 8 D, 9 S, 0 briefly between positions
+  //   GE_Zielgang (gear):      0 in P/N, 1-7 forward, 8 = reverse
+  // Only gear 1 seen so far (standing); 2-7 assumed 2-7.
   {"ge_selector",  {173,  "GE_Fahrstufe",            42,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}, 0, false, true},  // 5 P 6 R 7 N 8 D 9 S
-  {"ge_target_gear",{173, "GE_Zielgang",             60,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}, 0, false, true},
+  {"gear",         {173,  "GE_Zielgang",             60,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}, 0, false, true},
   {"mo_target_gear",{263, "MO_Sollgang",             12,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}, 0, false, true},
   {"mo_gear_pos",  {958,  "MO_Gangposition",         20,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}, 0, false, true},
   // Boost investigation: ambient pressure ratio (1.0 ~ sea level). If it

@@ -38,9 +38,10 @@ enum : uint16_t {
   CH_OIL = 6,
   CH_IAT = 7,
   CH_BOOST = 8,          // kPa above atmospheric (abs - 100 kPa, >= 0, as OpenHaldex)
-  CH_GEAR = 13,          // raw MO_Istgang nibble
+  CH_GEAR = 13,          // GE_Zielgang: 0 P/N, 1-7, 8 R (MO_Istgang is always 0 on the S tronic)
   CH_OIL_PRESS = 18,     // bar
   CH_ENGINE_TORQUE = 30, // Nm, MO_Mom_Ist_Summe (new; ch 4 stays DSG input torque)
+  CH_SELECTOR = 31,      // GE_Fahrstufe: 5 P, 6 R, 7 N, 8 D, 9 S (new)
 };
 
 WiFiUDP g_udp;
@@ -117,6 +118,7 @@ size_t buildDatagram(uint8_t* buf, uint16_t seq) {
   len = addIfFresh(buf, len, count, CH_GEAR, "gear");
   len = addIfFresh(buf, len, count, CH_OIL_PRESS, "oil_press_bar");
   len = addIfFresh(buf, len, count, CH_ENGINE_TORQUE, "torque_nm");
+  len = addIfFresh(buf, len, count, CH_SELECTOR, "ge_selector");
   buf[11] = count;
   g_last_count = count;
   return len;

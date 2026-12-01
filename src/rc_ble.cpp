@@ -182,7 +182,8 @@ void put16be(uint8_t* p, uint16_t v) {
 //  2-3 engine requested torque, Nm, int16 (MO_Mom_Soll_Roh)
 //  4-5 relative manifold pressure, mbar, uint16 (MO_rel_Saugrohrdruck)
 //  6   boost (gauge), 0.02 bar, uint8 (same scaling as 0004 byte 4)
-//  7   flags: bit0 OpenHaldex link up, bit1 powertrain CAN fresh
+//  7   bit0 OpenHaldex link up, bit1 powertrain CAN fresh,
+//      bits 4-7 selector GE_Fahrstufe (5 P, 6 R, 7 N, 8 D, 9 S, 0 unknown)
 void buildDecoded(uint8_t out[5][8]) {
   const uint32_t pids[4] = {kPidTelemetry, kPidChassis, kPidWheels, kPidEngine};
   bool linked = false;
@@ -205,7 +206,7 @@ void buildDecoded(uint8_t out[5][8]) {
     out[0][4] = (uint8_t)constrain(lroundf(v * 2.55f), 0L, 255L);
   }
   if (ptGet("gear", v, kFreshMs)) {
-    out[1][6] = (uint8_t)lroundf(v);  // raw MO_Istgang nibble, as OpenHaldex sends
+    out[1][6] = (uint8_t)lroundf(v);  // GE_Zielgang: 0 P/N, 1-7, 8 R
   }
   if (ptGet("coolant_c", v, kFreshMs)) {
     out[3][0] = temp40(v);
@@ -234,7 +235,11 @@ void buildDecoded(uint8_t out[5][8]) {
   if (ptGet("map_rel_mbar", v, kFreshMs)) {
     put16be(&out[4][4], (uint16_t)constrain(lroundf(v), 0L, 65535L));
   }
-  out[4][7] = (linked ? 0x01 : 0) | (pt_fresh ? 0x02 : 0);
+  uint8_t selector = 0;
+  if (ptGet("ge_selector", v, kFreshMs)) {
+    selector = (uint8_t)lroundf(v) & 0x0F;
+  }
+  out[4][7] = (linked ? 0x01 : 0) | (pt_fresh ? 0x02 : 0) | (uint8_t)(selector << 4);
 }
 
 NimBLECharacteristic* g_engine_live = nullptr;
@@ -255,16 +260,17 @@ void putLe16(uint8_t* p, uint16_t v) {
 //  4-5   engine actual torque Nm, s16      6-7 requested torque Nm, s16
 //  8-9   boost gauge mbar, s16 (absolute - 1000; negative = vacuum)
 //  10-11 relative manifold pressure mbar, u16
-//  12    pedal 0.5 %, u8 (0-200)            13 gear, raw MO_Istgang nibble
+//  12    pedal 0.5 %, u8 (0-200)            13 gear GE_Zielgang: 0 P/N, 1-7, 8 R
 //  14    coolant degC + 40                  15 oil degC + 40
 //  16    intake air degC + 40               17 oil pressure 0.1 bar
 //  18-19 powertrain frames/s, u16           20-21 rpm frame age ms, u16 (cap 65534)
 //  22-23 board uptime s, u16
-void buildEngineLive(uint8_t p[24]) {
+//  24    selector GE_Fahrstufe: 5 P, 6 R, 7 N, 8 D, 9 S (added in 0.1.5, still layout 1)
+void buildEngineLive(uint8_t p[25]) {
   static uint32_t last_ms = 0;
   static uint32_t last_frames = 0;
   static uint16_t fps = 0;
-  memset(p, 0, 24);
+  memset(p, 0, 25);
   p[0] = 1;
   float v;
   uint8_t flags = 0;
@@ -283,6 +289,7 @@ void buildEngineLive(uint8_t p[24]) {
   putLe16(p + 10, ptGet("map_rel_mbar", v, kFreshMs) ? (uint16_t)constrain(lroundf(v), 0L, 65534L) : 0xFFFF);
   p[12] = ptGet("pedal_pct", v, kFreshMs) ? u8v(v, 2.0f, 0.0f) : 0xFF;
   p[13] = ptGet("gear", v, kFreshMs) ? (uint8_t)lroundf(v) : 0xFF;
+  p[24] = ptGet("ge_selector", v, kFreshMs) ? (uint8_t)lroundf(v) : 0xFF;
   p[14] = ptGet("coolant_c", v, kFreshMs) ? u8v(v, 1.0f, 40.0f) : 0xFF;
   p[15] = ptGet("oil_temp_c", v, kFreshMs) ? u8v(v, 1.0f, 40.0f) : 0xFF;
   p[16] = ptGet("iat_c", v, kFreshMs) ? u8v(v, 1.0f, 40.0f) : 0xFF;
@@ -323,7 +330,7 @@ class EngineLiveCallbacks final : public NimBLECharacteristicCallbacks {
   }
   void onRead(NimBLECharacteristic* c, NimBLEConnInfo& info) override {
     (void)info;
-    uint8_t p[24];
+    uint8_t p[25];
     buildEngineLive(p);
     c->setValue(p, sizeof(p));
   }
@@ -425,7 +432,7 @@ void telemetryTask(void*) {
     const uint32_t now = millis();
     if (g_engine_live && g_engine_subscribers > 0 && (now - last_engine) >= kEngineLiveIntervalMs) {
       last_engine = now;
-      uint8_t live[24];
+      uint8_t live[25];
       buildEngineLive(live);
       if (g_engine_live->notify(live, sizeof(live))) {
         g_engine_notified++;

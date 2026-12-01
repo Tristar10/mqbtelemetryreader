@@ -5,7 +5,7 @@ port and (eventually) feeds it to RaceChrono alongside OpenHaldex-S3.
 
 Target car: Audi 8S TT, Simos18.10. Hardware: LilyGo T-2CAN (ESP32-S3).
 
-## Status: v0.1.3 - no Wi-Fi AP: app (BLE) and USB serial instead of the web page
+## Status: v0.1.5 - no Wi-Fi AP: app (BLE) and USB serial instead of the web page
 
 Role (agreed 2026-11-29): this board is the **single RaceChrono device**.
 RaceChrono accepts only one DIY BLE device, and this board doesn't control the
@@ -20,12 +20,12 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
   - PIDs 0xFFFF0001-0004: OpenHaldex's packets as received over ESP-NOW, same
     layouts as OpenHaldex `docs/RACECHRONO_BLE.md`, with these bytes replaced by
     this board's powertrain values when fresh: 0001 RPM (2-3) and pedal (4);
-    0002 gear (6, raw MO_Istgang nibble); 0004 coolant/oil/IAT (0-2), boost (4),
+    0002 gear (6, GE_Zielgang: 0 P/N, 1-7, 8 R); 0004 coolant/oil/IAT (0-2), boost (4),
     oil pressure (5). Everything else passes through.
   - PID 0xFFFF0005 (this board only, big-endian): 0-1 engine actual torque Nm
     `bytesToInt(raw,0,2)`; 2-3 requested torque Nm `bytesToInt(raw,2,2)`; 4-5
     relative MAP mbar `bytesToUint(raw,4,2)`; 6 boost gauge `G * 0.02` bar;
-    7 flags (bit0 OpenHaldex link, bit1 powertrain fresh).
+    7 flags (bit0 OpenHaldex link, bit1 powertrain fresh, bits 4-7 selector 5 P/6 R/7 N/8 D/9 S).
   - Any raw powertrain CAN ID can be added as its own PID.
 - **ESP-NOW receiver** for OpenHaldex "OHT1" (OpenHaldex `docs/ESPNOW_LINK.md`).
   Hops channels 1-13 until it hears OpenHaldex (with the test AP up, phones on
@@ -58,7 +58,7 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
   unit in UDP 49153-49162 and streams TTG1 at 20 Hz as **sender key 1**, same
   protocol as OpenHaldex `docs/MMI_LINK.md`. Channels, only while fresh
   (< 500 ms): 1 rpm, 3 pedal %, 5 coolant, 6 oil, 7 IAT degC, 8 boost kPa
-  gauge (>= 0), 13 gear (raw nibble), 18 oil pressure bar, **30 engine torque
+  gauge (>= 0), 13 gear (GE_Zielgang: 0 P/N, 1-7, 8 R), **31 selector** (5 P, 6 R, 7 N, 8 D, 9 S), 18 oil pressure bar, **30 engine torque
   Nm** (new). Never sends TTP1/TTR1, ignores TTC1: Haldex commands stay on
   OpenHaldex. Needs the tt-zoom key-1 receiver on the head unit. `mmi` in
   `/api/status`.
@@ -75,12 +75,13 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
   | 8-9 | boost gauge mbar s16 (absolute - 1000, negative = vacuum) |
   | 10-11 | relative manifold pressure mbar u16 |
   | 12 | pedal 0.5 % (0-200) |
-  | 13 | gear, raw MO_Istgang nibble |
+  | 13 | gear, GE_Zielgang: 0 P/N, 1-7, 8 R |
   | 14 / 15 / 16 | coolant / oil / intake air degC + 40 |
   | 17 | oil pressure 0.1 bar |
   | 18-19 | powertrain frames/s u16 |
   | 20-21 | rpm frame age ms u16 |
   | 22-23 | board uptime s u16 |
+  | 24 | selector GE_Fahrstufe: 5 P, 6 R, 7 N, 8 D, 9 S (0.1.5+) |
 
   The app side lives in OpenHaldex-S3 `ios/`.
 
