@@ -5,6 +5,7 @@
 #include <WiFiUdp.h>
 #include <math.h>
 
+#include "config.h"
 #include "pt_listen.h"
 #include "uds_poll.h"
 
@@ -30,7 +31,7 @@ constexpr uint32_t kProbeIntervalMs = 250;
 constexpr uint32_t kLinkTimeoutMs = 3000;
 constexpr uint32_t kSocketRecycleMs = 10000;
 constexpr uint32_t kIdleIntervalMs = 500;
-constexpr uint32_t kFreshMs = 500;
+constexpr uint32_t kFreshMs = VALUE_FRESH_MS;
 
 enum : uint16_t {
   CH_RPM = 1,

@@ -3,10 +3,18 @@
 #include <Preferences.h>
 #include <SPI.h>
 #include <math.h>
+
+#include "config.h"
+#if !OBD_ON_B
 #include <mcp2515.h>
+#endif
 
 #include "config.h"
 #include "pt_listen.h"
+
+#if OBD_ON_B
+#include <driver/twai.h>
+#endif
 
 // UDS polling of the engine ECU through the OBD port, on the T-2CAN's second
 // channel (MCP2515, CANHA/CANLA/SGNDA). The powertrain tap on channel B stays
@@ -19,22 +27,62 @@
 //
 // DIDs (SimosTools Simos18 mode-22 list): 0x2004 ignition timing average,
 // 0x200A-0x200D knock retard cylinders 1-4, all s16 / 100 degrees.
+//
+// OBD_ON_B (no powertrain tap): the OBD port is on channel B and the ESP32's
+// TWAI controller sends the requests (single-shot, so an unanswered frame is
+// not retried). Every engine value is polled and pushed into the pt_listen
+// store (ptInject) so RaceChrono, the app and the cockpit see the same keys as
+// with the tap. "ECU answers" counts as ignition on. DIDs the ECU rejects
+// three times are dropped from the schedule.
 
 namespace {
 
+#if !OBD_ON_B
 MCP2515 g_mcp(MCP2515_CS_PIN, 10000000, &SPI);
+#endif
 SemaphoreHandle_t g_bus_lock = nullptr;  // poll task vs API requests (read/scan)
 
 struct PollDid {
   uint16_t did;
-  const char* key;
+  const char* key;  // uds store key (k_keys) or pt_listen key (ptInject)
+  uint8_t len;      // data bytes
+  bool sign;
+  float scale;
+  float offset;
 };
-// Timing every other request, each knock cylinder every 8th.
-const PollDid k_sequence[] = {
-  {0x2004, "timing_deg"}, {0x200A, "knock1_deg"}, {0x2004, "timing_deg"}, {0x200B, "knock2_deg"},
-  {0x2004, "timing_deg"}, {0x200C, "knock3_deg"}, {0x2004, "timing_deg"}, {0x200D, "knock4_deg"},
+// clang-format off
+const PollDid k_dids[] = {
+  //  did     key            len sign  scale                    offset
+  {0x2004, "timing_deg",     2, true,  0.01f,                   0.0f},   // 0
+  {0x200A, "knock1_deg",     2, true,  0.01f,                   0.0f},   // 1
+  {0x200B, "knock2_deg",     2, true,  0.01f,                   0.0f},   // 2
+  {0x200C, "knock3_deg",     2, true,  0.01f,                   0.0f},   // 3
+  {0x200D, "knock4_deg",     2, true,  0.01f,                   0.0f},   // 4
+  {0xF40C, "rpm",            2, false, 0.25f,                   0.0f},   // 5
+  {0x39C0, "map_kpa",        2, false, 0.1f,                    0.0f},   // 6  absolute
+  {0x1070, "pedal_pct",      2, false, 1.0f / 10.24f,           0.0f},   // 7
+  {0x437C, "torque_nm",      2, true,  0.1f,                    0.0f},   // 8
+  {0x1001, "iat_c",          1, false, 0.75f,                 -48.0f},   // 9
+  {0xF405, "coolant_c",      1, false, 1.0f,                  -40.0f},   // 10 OBD PID 05
+  {0x13CA, "ambient_kpa",    2, false, 1.0f / 120.60176665439f, 0.0f}, // 11
+  {0xF45C, "oil_temp_c",     1, false, 1.0f,                  -40.0f},   // 12 OBD PID 5C
 };
-const char* const k_keys[] = {"timing_deg", "knock1_deg", "knock2_deg", "knock3_deg", "knock4_deg"};
+// clang-format on
+constexpr size_t k_did_count = sizeof(k_dids) / sizeof(k_dids[0]);
+constexpr int8_t ROT = -1;  // next entry of k_rotation
+#if OBD_ON_B
+// rpm / MAP / timing in 3 of every 4 slots, the rest rotate.
+const int8_t k_sequence[] = {5, 6, 0, 7, 5, 6, 0, 8, 5, 6, 0, ROT};
+const int8_t k_rotation[] = {1, 9, 2, 10, 3, 11, 4, 12};
+#else
+// Tap supplies the rest: timing every other request, each knock cylinder every 8th.
+const int8_t k_sequence[] = {0, 1, 0, 2, 0, 3, 0, 4};
+const int8_t k_rotation[] = {1};
+#endif
+uint8_t g_rejects[k_did_count];  // negative answers per DID; 3 = dropped
+// Keys kept in this module's store (the rest go to pt_listen).
+const char* const k_keys[] = {"timing_deg", "knock1_deg", "knock2_deg", "knock3_deg", "knock4_deg",
+                              "map_kpa", "ambient_kpa"};
 constexpr size_t k_key_count = sizeof(k_keys) / sizeof(k_keys[0]);
 
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -52,6 +100,7 @@ uint32_t g_tx_fail = 0;
 uint32_t g_last_rtt = 0;
 uint32_t g_last_answer_ms = 0;
 uint8_t g_last_nrc = 0;
+uint32_t g_fails_in_row = 0;
 
 int keyIndex(const char* key) {
   for (size_t i = 0; i < k_key_count; i++) {
@@ -62,6 +111,68 @@ int keyIndex(const char* key) {
   return -1;
 }
 
+#if OBD_ON_B
+bool mcpStart() { return true; }  // TWAI is installed by obdCanInit()
+
+void drain() {
+  twai_message_t m;
+  while (twai_receive(&m, 0) == ESP_OK) {
+  }
+}
+
+void recoverBus() {
+  twai_status_info_t st = {};
+  if (twai_get_status_info(&st) != ESP_OK) {
+    return;
+  }
+  if (st.state == TWAI_STATE_BUS_OFF) {
+    twai_initiate_recovery();
+  } else if (st.state == TWAI_STATE_STOPPED) {
+    twai_start();
+  }
+}
+
+bool sendFrame(const uint8_t* data, uint8_t len) {
+  twai_message_t m = {};
+  m.identifier = ECU_REQUEST_ID;
+  m.data_length_code = 8;
+  m.ss = 1;  // single shot: nobody ACKs (car asleep) -> dropped, not retried
+  memset(m.data, ISOTP_PAD, 8);
+  memcpy(m.data, data, len);
+  if (twai_transmit(&m, pdMS_TO_TICKS(20)) != ESP_OK) {
+    g_tx_fail++;
+    recoverBus();
+    return false;
+  }
+  return true;
+}
+
+struct can_frame {
+  uint32_t can_id;
+  uint8_t can_dlc;
+  uint8_t data[8];
+};
+
+bool recvFrame(struct can_frame& f, uint32_t deadline) {
+  for (;;) {
+    const int32_t left = (int32_t)(deadline - millis());
+    if (left <= 0) {
+      return false;
+    }
+    twai_message_t m;
+    if (twai_receive(&m, pdMS_TO_TICKS(left)) != ESP_OK) {
+      return false;
+    }
+    if (!m.extd && !m.rtr && m.identifier == ECU_RESPONSE_ID && m.data_length_code >= 1) {
+      f.can_id = m.identifier;
+      f.can_dlc = m.data_length_code;
+      memcpy(f.data, m.data, 8);
+      return true;
+    }
+  }
+}
+
+#else
 bool mcpStart() {
   pinMode(MCP2515_RST_PIN, OUTPUT);
   digitalWrite(MCP2515_RST_PIN, LOW);
@@ -121,6 +232,8 @@ bool recvFrame(struct can_frame& f, uint32_t deadline) {
   }
   return false;
 }
+
+#endif
 
 // One UDS request (single frame, <= 7 bytes); the answer may be multi-frame.
 // Handles 0x78 response-pending. Returns the answer length, 0 on timeout.
@@ -185,40 +298,111 @@ size_t udsRequest(const uint8_t* req, uint8_t req_len, uint8_t* resp, size_t res
 
 bool ignitionOn() {
   float v;
+#if OBD_ON_B
+  return ptGet("kl15", v, 2000);  // set while the ECU answers
+#else
   if (ptGet("kl15", v, 2000)) {
     return v > 0.5f;
   }
   return ptGet("rpm", v, 2000);  // fallback: engine frames only exist with ignition on
+#endif
+}
+
+void store(const char* key, float v) {
+  const int i = keyIndex(key);
+  if (i < 0) {
+    ptInject(key, v);
+    return;
+  }
+  portENTER_CRITICAL(&g_mux);
+  g_values[i] = v;
+  g_value_ms[i] = millis();
+  portEXIT_CRITICAL(&g_mux);
+}
+
+void derive() {
+  float map_kpa;
+  float amb_kpa;
+  if (!udsGet("map_kpa", map_kpa, 500)) {
+    return;
+  }
+  ptInject("boost_abs_bar", map_kpa / 100.0f);
+  if (udsGet("ambient_kpa", amb_kpa, 30000)) {
+    ptInject("map_rel_mbar", max(0.0f, (amb_kpa - map_kpa) * 10.0f));  // vacuum, like MO_rel_Saugrohrdruck
+    ptInject("ambient_ratio", amb_kpa / 101.325f);
+  }
+}
+
+float decodeDid(const PollDid& d, const uint8_t* p) {
+  int32_t raw;
+  if (d.len == 1) {
+    raw = d.sign ? (int32_t)(int8_t)p[0] : (int32_t)p[0];
+  } else {
+    const uint16_t u = ((uint16_t)p[0] << 8) | p[1];
+    raw = d.sign ? (int32_t)(int16_t)u : (int32_t)u;
+  }
+  return raw * d.scale + d.offset;
+}
+
+int nextIndex(size_t& step, size_t& rot) {
+  constexpr size_t n = sizeof(k_sequence) / sizeof(k_sequence[0]);
+  constexpr size_t r = sizeof(k_rotation) / sizeof(k_rotation[0]);
+  for (size_t tries = 0; tries < n + r; tries++) {
+    int idx = k_sequence[step];
+    step = (step + 1) % n;
+    if (idx == ROT) {
+      idx = k_rotation[rot];
+      rot = (rot + 1) % r;
+    }
+    if (g_rejects[idx] < 3) {
+      return idx;
+    }
+  }
+  return 0;
 }
 
 void pollTask(void*) {
   size_t step = 0;
-  uint32_t fails_in_row = 0;
+  size_t rot = 0;
   for (;;) {
-    if (!g_enabled || g_parked || !g_mcp_ok || !ignitionOn()) {
+#if OBD_ON_B
+    const bool gated = !g_enabled || g_parked || !g_mcp_ok;  // ignition = ECU answering
+#else
+    const bool gated = !g_enabled || g_parked || !g_mcp_ok || !ignitionOn();
+#endif
+    if (gated) {
       vTaskDelay(pdMS_TO_TICKS(500));
       continue;
     }
-    const PollDid& p = k_sequence[step];
-    step = (step + 1) % (sizeof(k_sequence) / sizeof(k_sequence[0]));
+    const int idx = nextIndex(step, rot);
+    const PollDid& p = k_dids[idx];
     const uint8_t req[3] = {0x22, (uint8_t)(p.did >> 8), (uint8_t)p.did};
     uint8_t resp[16];
     xSemaphoreTake(g_bus_lock, portMAX_DELAY);
     const size_t n = udsRequest(req, 3, resp, sizeof(resp), 100);
     xSemaphoreGive(g_bus_lock);
-    if (n >= 5 && resp[0] == 0x62 && resp[1] == req[1] && resp[2] == req[2]) {
-      const float deg = (int16_t)((resp[3] << 8) | resp[4]) / 100.0f;
-      const int i = keyIndex(p.key);
-      portENTER_CRITICAL(&g_mux);
-      g_values[i] = deg;
-      g_value_ms[i] = millis();
-      portEXIT_CRITICAL(&g_mux);
-      fails_in_row = 0;
-      vTaskDelay(pdMS_TO_TICKS(5));
+    if (n >= (size_t)(3 + p.len) && resp[0] == 0x62 && resp[1] == req[1] && resp[2] == req[2]) {
+      store(p.key, decodeDid(p, resp + 3));
+#if OBD_ON_B
+      ptInject("kl15", 1.0f);
+      ptNoteFrame();
+      if (idx == 6) {
+        derive();
+      }
+#endif
+      g_fails_in_row = 0;
+      vTaskDelay(pdMS_TO_TICKS(2));
+    } else if (n >= 3 && resp[0] == 0x7F) {
+      // ECU awake but doesn't support this DID.
+      if (g_rejects[idx] < 3 && ++g_rejects[idx] == 3) {
+        Serial.printf("[uds] DID 0x%04X rejected (NRC 0x%02X), dropped\n", p.did, resp[2]);
+      }
+      g_fails_in_row = 0;
+      vTaskDelay(pdMS_TO_TICKS(2));
     } else {
-      // Not wired / ECU silent: back off so the OBD bus sees at most ~1 request/s.
-      fails_in_row++;
-      vTaskDelay(pdMS_TO_TICKS(fails_in_row > 5 ? 1000 : 20));
+      // Not wired / ECU asleep: back off to ~1 request/s, then every 5 s.
+      g_fails_in_row++;
+      vTaskDelay(pdMS_TO_TICKS(g_fails_in_row > 60 ? 5000 : g_fails_in_row > 5 ? 1000 : 20));
     }
   }
 }
@@ -234,7 +418,8 @@ void udsPollStart() {
   }
   g_bus_lock = xSemaphoreCreateMutex();
   g_mcp_ok = mcpStart();
-  Serial.printf("[uds] MCP2515 %s, polling %s\n", g_mcp_ok ? "ready" : "FAILED", g_enabled ? "on" : "off");
+  Serial.printf("[uds] %s %s, polling %s\n", OBD_ON_B ? "TWAI (B)" : "MCP2515 (A)", g_mcp_ok ? "ready" : "FAILED",
+                g_enabled ? "on" : "off");
   xTaskCreatePinnedToCore(pollTask, "udsPoll", 4096, nullptr, 2, nullptr, 1);
 #endif
 }
@@ -244,9 +429,11 @@ void udsPollPark() {
   if (g_bus_lock) {
     xSemaphoreTake(g_bus_lock, pdMS_TO_TICKS(300));
   }
+#if !OBD_ON_B
   if (g_mcp_ok) {
     g_mcp.setSleepMode();
   }
+#endif
 }
 
 bool udsGet(const char* key, float& value, uint32_t maxAgeMs) {
@@ -289,8 +476,19 @@ void udsWriteLiveJson(JsonObject out) {
 void udsWriteStatusJson(JsonObject out) {
   out["compiled"] = (bool)ENABLE_UDS_POLL;
   out["enabled"] = g_enabled;
-  out["mcp2515"] = g_mcp_ok;
-  out["polling"] = g_enabled && g_mcp_ok && !g_parked && ignitionOn();
+  out["port"] = OBD_ON_B ? "B (TWAI)" : "A (MCP2515)";
+  out["mcp2515"] = g_mcp_ok;  // transport ready (name kept for the app)
+  out["polling"] = g_enabled && g_mcp_ok && !g_parked && (OBD_ON_B || ignitionOn());
+  out["ecuAnswering"] = ignitionOn();
+  out["failsInRow"] = g_fails_in_row;
+  JsonArray dropped = out["droppedDids"].to<JsonArray>();
+  for (size_t i = 0; i < k_did_count; i++) {
+    if (g_rejects[i] >= 3) {
+      char b[8];
+      snprintf(b, sizeof(b), "0x%04X", k_dids[i].did);
+      dropped.add(b);
+    }
+  }
   out["requests"] = g_requests;
   out["answers"] = g_answers;
   out["timeouts"] = g_timeouts;

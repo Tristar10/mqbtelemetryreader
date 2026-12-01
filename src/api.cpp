@@ -49,7 +49,7 @@ void status(ApiResponse& out) {
   JsonDocument doc;
   doc["version"] = MTR_VERSION;
   doc["uptimeMs"] = millis();
-  doc["mode"] = ENABLE_OBD_POLLING ? "obd" : "pt";
+  doc["mode"] = ENABLE_OBD_POLLING ? "obd" : (OBD_ON_B ? "obd_b" : "pt");
   obdCanWriteStatusJson(doc["can"].to<JsonObject>());
 #if !ENABLE_OBD_POLLING
   rcBleWriteStatusJson(doc["racechrono"].to<JsonObject>());

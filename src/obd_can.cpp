@@ -30,7 +30,7 @@ static void uninstallDriver() {
 }
 
 bool obdCanInit() {
-  g_ready = installDriver(ENABLE_OBD_POLLING ? TWAI_MODE_NORMAL : TWAI_MODE_LISTEN_ONLY);
+  g_ready = installDriver((ENABLE_OBD_POLLING || OBD_ON_B) ? TWAI_MODE_NORMAL : TWAI_MODE_LISTEN_ONLY);
   return g_ready;
 }
 

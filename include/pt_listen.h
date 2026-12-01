@@ -40,5 +40,11 @@ uint32_t ptAgeMs(const char* key);
 // last clear, newest last (ring of 256).
 void ptWriteEventsJson(JsonObject out);
 
+// OBD build: store a value obtained some other way (ECU polling) under a
+// k_signals key, with the same min/max/event bookkeeping as a decoded frame.
+void ptInject(const char* key, float value);
+// OBD build: count one ECU answer as a received frame (frames/s, bus quiet).
+void ptNoteFrame();
+
 // Clears the event ring and resets min/max to the current values.
 void ptClearStats();

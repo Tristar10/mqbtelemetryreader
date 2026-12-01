@@ -12,6 +12,23 @@
 //   1 = OBD port UDS polling (transmits requests to the engine ECU).
 #define ENABLE_OBD_POLLING 0
 
+// Car wiring (powertrain build).
+//   1 = OBD port on CANHB/CANLB/SGNDB, no powertrain tap (car since 2026-12-01).
+//       TWAI transmits UDS requests; every engine value is polled from the ECU
+//       (src/uds_poll.cpp) and fed into the same value store the tap used.
+//   0 = powertrain tap on B (listen-only) + OBD port on A (MCP2515).
+#ifndef OBD_ON_B
+#define OBD_ON_B 1
+#endif
+
+// How old a value may be and still go out to RaceChrono / app / cockpit.
+// Polled values rotate through a schedule, so they need a longer window.
+#if OBD_ON_B
+#define VALUE_FRESH_MS 2000
+#else
+#define VALUE_FRESH_MS 500
+#endif
+
 #define OBD_CAN_TX_PIN 7
 #define OBD_CAN_RX_PIN 6
 

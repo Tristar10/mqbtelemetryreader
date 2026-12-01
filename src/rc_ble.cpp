@@ -8,6 +8,7 @@
 #include "ble_api.h"
 #include "espnow_rx.h"
 #include "mmi_link.h"
+#include "config.h"
 #include "pt_listen.h"
 #include "uds_poll.h"
 
@@ -41,7 +42,7 @@ constexpr uint16_t kMinNotifyIntervalMs = 20;  // max 50 Hz per selected PID
 constexpr uint16_t kDefaultTelemetryIntervalMs = 50;
 constexpr uint8_t kFilterCapacity = 32;
 constexpr uint8_t kQueueDepth = 64;
-constexpr uint32_t kFreshMs = 500;
+constexpr uint32_t kFreshMs = VALUE_FRESH_MS;
 constexpr uint32_t kUdsFreshMs = 1500;  // polled values arrive at ~5-20 Hz  // older forwarded/own values count as missing
 constexpr uint32_t kBleBootGuardMagic = 0x54454E47UL;  // "TENG"
 

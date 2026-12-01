@@ -147,6 +147,39 @@ static void recordFrame(const twai_message_t& m) {
   portEXIT_CRITICAL(&g_lock);
 }
 
+void ptInject(const char* key, float v) {
+  for (size_t s = 0; s < k_signal_count; s++) {
+    if (strcmp(k_signals[s].key, key) != 0) {
+      continue;
+    }
+    const uint32_t now = millis();
+    portENTER_CRITICAL(&g_lock);
+    const bool seen = g_value_ms[s] != 0;
+    if (k_signals[s].track && (!seen || v != g_values[s])) {
+      g_events[g_event_count % k_events] = {now, (uint8_t)s, seen ? g_values[s] : NAN, v};
+      g_event_count++;
+    }
+    if (!seen || v < g_min[s]) {
+      g_min[s] = v;
+    }
+    if (!seen || v > g_max[s]) {
+      g_max[s] = v;
+    }
+    g_values[s] = v;
+    g_value_ms[s] = now ? now : 1;
+    portEXIT_CRITICAL(&g_lock);
+    return;
+  }
+}
+
+void ptNoteFrame() {
+  portENTER_CRITICAL(&g_lock);
+  g_frames_total++;
+  const uint32_t now = millis();
+  g_last_frame_ms = now ? now : 1;
+  portEXIT_CRITICAL(&g_lock);
+}
+
 uint32_t ptFramesTotal() {
   portENTER_CRITICAL(&g_lock);
   const uint32_t f = g_frames_total;

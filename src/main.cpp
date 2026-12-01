@@ -198,8 +198,8 @@ void setup() {
   Serial.printf("\nMQB Telemetry Reader v%s\n", MTR_VERSION);
 
   if (obdCanInit()) {
-    Serial.println(ENABLE_OBD_POLLING ? "CAN started: OBD polling (500 kbit/s)"
-                                      : "CAN started: powertrain tap, LISTEN-ONLY (500 kbit/s)");
+    Serial.println((ENABLE_OBD_POLLING || OBD_ON_B) ? "CAN started on B: OBD polling (500 kbit/s)"
+                                                    : "CAN started on B: powertrain tap, LISTEN-ONLY (500 kbit/s)");
   } else {
     Serial.println("OBD CAN init FAILED");
   }
@@ -208,9 +208,11 @@ void setup() {
 #if !ENABLE_OBD_POLLING
   // BLE before Wi-Fi (OpenHaldex lesson: BLE reserves its radio memory first).
   rcBleInit();
+#if !OBD_ON_B
   ptSetFrameHook(rcBleOnCanFrame);
   ptListenStart();
-  udsPollStart();  // channel A (MCP2515) -> OBD port, after the boot-time park
+#endif
+  udsPollStart();  // OBD port: TWAI (B) or MCP2515 (A), after the boot-time park
 #endif
 
 #if ENABLE_WEB_AP
