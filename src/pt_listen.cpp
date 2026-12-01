@@ -11,6 +11,10 @@
 struct pt_signal_t {
   const char* key;
   dbc_signal_t sig;
+  // Raw values that mean "no reading": raw >= invalid_from (0 = none), and raw
+  // == 0 when zero_invalid. Such frames don't update the value, so it goes stale.
+  uint32_t invalid_from;
+  bool zero_invalid;
 };
 
 // clang-format off
@@ -21,8 +25,11 @@ static const pt_signal_t k_signals[] = {
   {"torque_req_nm",{167,  "MO_Mom_Soll_Roh",         12, 10, 1, 0, 1.0f,   -509.0f, -509, 509,     "Nm",  -1}},
   // Absolute charge pressure. OpenHaldex treats it the same way and shows
   // boost as (raw * 10 - 1000) mbar, clamped at 0.
-  {"boost_abs_bar",{263,  "MO_Ladedruck",            39,  9, 1, 0, 0.01f,   0.0f,   0,    5.1f,    "bar", -1}},
-  {"oil_press_bar",{263,  "MO_Oeldruck",             16,  8, 1, 0, 0.04f,   0.0f,   0,    10,      "bar", -1}},
+  // Raw 0 with the engine off (an absolute pressure is never 0).
+  {"boost_abs_bar",{263,  "MO_Ladedruck",            39,  9, 1, 0, 0.01f,   0.0f,   0,    5.1f,    "bar", -1}, 0, true},
+  // 8S TT sends raw 248 (9.92 bar) constantly, engine off and idling: no
+  // oil pressure sensor value on this car. Kept so a real value would show.
+  {"oil_press_bar",{263,  "MO_Oeldruck",             16,  8, 1, 0, 0.04f,   0.0f,   0,    10,      "bar", -1}, 248, false},
   {"gear",         {263,  "MO_Istgang",               8,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}},
   {"pedal_pct",    {289,  "MO_Fahrpedalrohwert_01",  12,  8, 1, 0, 0.4f,    0.0f,   0,    101.6f,  "%",   -1}},
   {"map_rel_mbar", {289,  "MO_rel_Saugrohrdruck",    30,  6, 1, 0, 18.0f,   0.0f,   0,    1116,    "mbar",-1}},
@@ -85,6 +92,11 @@ static void recordFrame(const twai_message_t& m) {
     for (size_t s = 0; s < k_signal_count; s++) {
       const dbc_signal_t& sig = k_signals[s].sig;
       if (sig.id == m.identifier && (sig.start_bit + sig.length + 7) / 8 <= m.data_length_code) {
+        const uint64_t raw = dbc_extract_raw(m.data, sig.start_bit, sig.length, sig.is_little_endian);
+        if ((k_signals[s].invalid_from && raw >= k_signals[s].invalid_from) ||
+            (k_signals[s].zero_invalid && raw == 0)) {
+          continue;
+        }
         g_values[s] = dbc_decode_signal(&k_signals[s].sig, m.data);
         g_value_ms[s] = now;
       }
