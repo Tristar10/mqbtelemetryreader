@@ -62,11 +62,11 @@ const PollDid k_dids[] = {
   {0, 0x39C0, "map_kpa",        2, false, 0.1f,                    0.0f},   // 5  absolute
   {0, 0x437C, "torque_nm",      2, true,  0.1f,                    0.0f},   // 6
   {0, 0x13CA, "ambient_kpa",    2, false, 1.0f / 120.60176665439f, 0.0f},   // 7
-  // DQ381 TCU (0GC300013N), 0x3809 current gear. Drive traces 2026-12-01:
-  // 0 in P/N, 1-6 seen (incl. a 3->6 skip shift), 9 for a moment while
-  // engaging (not stored). Reverse value not seen yet. (0x3808 = 8 - gear,
-  // a mirror, not the selector.)
-  {1, 0x3809, "gear",           1, false, 1.0f,                    0.0f},   // 8
+  // DQ381 TCU (0GC300013N), 0x3809 = selector lever (user, 2026-12-01):
+  // 0 P, 1 R, 2 N, 3 D, 5 S, 6 Tiptronic, 9 between positions. Stored as
+  // ge_selector in GE_Fahrstufe codes (5 P 6 R 7 N 8 D 9 S 14 Tip 0 between)
+  // so the app shows it like the tap did. 0x3808 = 8 - this (mirror).
+  {1, 0x3809, "ge_selector",    1, false, 1.0f,                    0.0f},   // 8
 };
 // clang-format on
 constexpr size_t k_did_count = sizeof(k_dids) / sizeof(k_dids[0]);
@@ -401,10 +401,13 @@ void pollTask(void*) {
     const size_t n = udsRequest(req, 3, resp, sizeof(resp), 100);
     xSemaphoreGive(g_bus_lock);
     if (n >= (size_t)(3 + p.len) && resp[0] == 0x62 && resp[1] == req[1] && resp[2] == req[2]) {
-      const float value = decodeDid(p, resp + 3);
-      if (!(idx == 8 && value > 8.0f)) {  // gear 9 = engaging, not a gear
-        store(p.key, value);
+      float value = decodeDid(p, resp + 3);
+      if (idx == 8) {
+        static const float k_fahrstufe[10] = {5, 6, 7, 8, 0, 9, 14, 0, 0, 0};
+        const int raw = (int)value;
+        value = raw >= 0 && raw < 10 ? k_fahrstufe[raw] : 0.0f;
       }
+      store(p.key, value);
 #if OBD_ON_B
       if (p.ecu == 0) {
         ptInject("kl15", 1.0f);
