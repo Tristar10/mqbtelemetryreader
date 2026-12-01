@@ -36,6 +36,18 @@ static const pt_signal_t k_signals[] = {
   {"iat_c",        {1600, "MO_Ansaugluft_Temp",       8,  8, 1, 0, 0.75f, -48.0f,  -48,   141.75f, "C",   -1}},
   {"oil_temp_c",   {1600, "MO_Oel_Temp",             16,  8, 1, 0, 1.0f,  -60.0f,  -60,   192,     "C",   -1}},
   {"coolant_c",    {1600, "MO_Kuehlmittel_Temp",     24,  8, 1, 0, 0.75f, -48.0f,  -48,   141.75f, "C",   -1}},
+  // Gear investigation (v0.1.2): MO_Istgang reads 0 on the 8S TT (S tronic);
+  // these candidates are logged so a drive in P/R/N/D/S and gears 1-6 shows
+  // which one carries the gear and how it's encoded.
+  {"ge_selector",  {173,  "GE_Fahrstufe",            42,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}},  // 5 P 6 R 7 N 8 D 9 S
+  {"ge_target_gear",{173, "GE_Zielgang",             60,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}},
+  {"mo_target_gear",{263, "MO_Sollgang",             12,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}},
+  {"mo_gear_pos",  {958,  "MO_Gangposition",         20,  4, 1, 0, 1.0f,    0.0f,   0,    15,      "",    -1}},
+  // Boost investigation: ambient pressure ratio (1.0 ~ sea level). If it
+  // tracks altitude, boost gauge = absolute - ratio * 1.013 bar instead of - 1 bar.
+  {"ambient_ratio",{1600, "MO_Hoeheninfo",           32,  8, 1, 0, 0.00781f,0.0f,   0,    1.98f,   "",    -1}},
+  // Display rpm from the same frame as boost, a cross-check for 0x107 decoding.
+  {"rpm_display",  {263,  "MO_Anzeigedrehz",         24, 12, 1, 0, 3.0f,    0.0f,   0,    12282,   "rpm", -1}},
   // Klemmen_Status_01 (4 bytes), ignition for parked sleep. Same decode as
   // OpenHaldex power.cpp; whether the gateway routes it to the powertrain bus
   // is unconfirmed, the engine frames are the fallback.
