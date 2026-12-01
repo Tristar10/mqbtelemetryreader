@@ -57,8 +57,6 @@ static const pt_signal_t k_signals[] = {
   // Klemmen_Status_01 (4 bytes), ignition for parked sleep. Same decode as
   // OpenHaldex power.cpp; whether the gateway routes it to the powertrain bus
   // is unconfirmed, the engine frames are the fallback.
-  // OBD build: DQ381 TCU DID 0x3808 raw (selector candidate), see uds_poll.cpp.
-  {"tcu_selector_raw",{0, "TCU_0x3808",              0,  8, 1, 0, 1.0f,    0.0f,   0,    255,     "",    -1}, 0, false, true},
   {"kl15",         {960,  "ZAS_Kl_15",               17,  1, 1, 0, 1.0f,    0.0f,   0,    1,       "",    -1}, 0, false, true},
 };
 // clang-format on

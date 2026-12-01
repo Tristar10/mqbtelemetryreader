@@ -62,11 +62,11 @@ const PollDid k_dids[] = {
   {0, 0x39C0, "map_kpa",        2, false, 0.1f,                    0.0f},   // 5  absolute
   {0, 0x437C, "torque_nm",      2, true,  0.1f,                    0.0f},   // 6
   {0, 0x13CA, "ambient_kpa",    2, false, 1.0f / 120.60176665439f, 0.0f},   // 7
-  // DQ381 TCU (0GC300013N). Candidates from the 2026-12-01 shift test, not yet
-  // confirmed: 0x3809 read 0 in P and 3 while driving; 0x3808 read 8 in P,
-  // 7 briefly, 5 while driving. Both tracked in /api/events to confirm.
+  // DQ381 TCU (0GC300013N), 0x3809 current gear. Drive traces 2026-12-01:
+  // 0 in P/N, 1-6 seen (incl. a 3->6 skip shift), 9 for a moment while
+  // engaging (not stored). Reverse value not seen yet. (0x3808 = 8 - gear,
+  // a mirror, not the selector.)
   {1, 0x3809, "gear",           1, false, 1.0f,                    0.0f},   // 8
-  {1, 0x3808, "tcu_selector_raw", 1, false, 1.0f,                  0.0f},   // 9
 };
 // clang-format on
 constexpr size_t k_did_count = sizeof(k_dids) / sizeof(k_dids[0]);
@@ -76,7 +76,7 @@ constexpr int8_t ROT = -1;  // next entry of k_rotation
 // rpm, pedal, temperatures come from OpenHaldex (ESP-NOW), not polled.
 // MAP / timing in 2 of every 3 slots, the rest rotate.
 const int8_t k_sequence[] = {5, 0, 6, 5, 0, 8, 5, 0, ROT};
-const int8_t k_rotation[] = {1, 9, 2, 7, 3, 9, 4};
+const int8_t k_rotation[] = {1, 2, 7, 3, 4};
 #else
 // Tap supplies the rest: timing every other request, each knock cylinder every 8th.
 const int8_t k_sequence[] = {0, 1, 0, 2, 0, 3, 0, 4};
@@ -401,7 +401,10 @@ void pollTask(void*) {
     const size_t n = udsRequest(req, 3, resp, sizeof(resp), 100);
     xSemaphoreGive(g_bus_lock);
     if (n >= (size_t)(3 + p.len) && resp[0] == 0x62 && resp[1] == req[1] && resp[2] == req[2]) {
-      store(p.key, decodeDid(p, resp + 3));
+      const float value = decodeDid(p, resp + 3);
+      if (!(idx == 8 && value > 8.0f)) {  // gear 9 = engaging, not a gear
+        store(p.key, value);
+      }
 #if OBD_ON_B
       if (p.ecu == 0) {
         ptInject("kl15", 1.0f);
