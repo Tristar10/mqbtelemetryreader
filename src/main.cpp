@@ -275,7 +275,7 @@ static void runSerialApi(const char* line) {
 }
 
 static void handleSerialCommands() {
-  static char buf[256];
+  static char buf[2048];
   static size_t len = 0;
   while (Serial.available()) {
     const char c = (char)Serial.read();

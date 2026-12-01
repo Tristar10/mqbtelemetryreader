@@ -62,6 +62,11 @@ const PollDid k_dids[] = {
   {0, 0x39C0, "map_kpa",        2, false, 0.1f,                    0.0f},   // 5  absolute
   {0, 0x437C, "torque_nm",      2, true,  0.1f,                    0.0f},   // 6
   {0, 0x13CA, "ambient_kpa",    2, false, 1.0f / 120.60176665439f, 0.0f},   // 7
+  // DQ381 TCU (0GC300013N). Candidates from the 2026-12-01 shift test, not yet
+  // confirmed: 0x3809 read 0 in P and 3 while driving; 0x3808 read 8 in P,
+  // 7 briefly, 5 while driving. Both tracked in /api/events to confirm.
+  {1, 0x3809, "gear",           1, false, 1.0f,                    0.0f},   // 8
+  {1, 0x3808, "tcu_selector_raw", 1, false, 1.0f,                  0.0f},   // 9
 };
 // clang-format on
 constexpr size_t k_did_count = sizeof(k_dids) / sizeof(k_dids[0]);
@@ -70,8 +75,8 @@ constexpr int8_t ROT = -1;  // next entry of k_rotation
 #if OBD_ON_B
 // rpm, pedal, temperatures come from OpenHaldex (ESP-NOW), not polled.
 // MAP / timing in 2 of every 3 slots, the rest rotate.
-const int8_t k_sequence[] = {5, 0, 6, 5, 0, ROT};
-const int8_t k_rotation[] = {1, 2, 7, 3, 4};
+const int8_t k_sequence[] = {5, 0, 6, 5, 0, 8, 5, 0, ROT};
+const int8_t k_rotation[] = {1, 9, 2, 7, 3, 9, 4};
 #else
 // Tap supplies the rest: timing every other request, each knock cylinder every 8th.
 const int8_t k_sequence[] = {0, 1, 0, 2, 0, 3, 0, 4};
@@ -547,6 +552,42 @@ void udsReadDid(uint8_t ecu, uint16_t did, JsonObject out) {
   hexInto(hex, resp, n);
   out["response"] = hex;
   out["ok"] = resp[0] == 0x62;
+}
+
+void udsReadMany(uint8_t ecu, const String& list, JsonObject out) {
+  if (!g_mcp_ok) {
+    out["error"] = "not_ready";
+    return;
+  }
+  out["t"] = millis();
+  JsonObject v = out["v"].to<JsonObject>();
+  uint32_t timeouts = 0;
+  int at = 0;
+  while (at < (int)list.length()) {
+    int comma = list.indexOf(',', at);
+    if (comma < 0) {
+      comma = list.length();
+    }
+    const uint16_t did = (uint16_t)strtoul(list.substring(at, comma).c_str(), nullptr, 16);
+    at = comma + 1;
+    const uint8_t req[3] = {0x22, (uint8_t)(did >> 8), (uint8_t)did};
+    uint8_t resp[64];
+    xSemaphoreTake(g_bus_lock, portMAX_DELAY);
+    target(ecu);
+    const size_t n = udsRequest(req, 3, resp, sizeof(resp), 40);
+    xSemaphoreGive(g_bus_lock);
+    if (n >= 3 && resp[0] == 0x62 && resp[1] == req[1] && resp[2] == req[2]) {
+      char k[5];
+      snprintf(k, sizeof(k), "%04X", did);
+      String hex;
+      hexInto(hex, resp + 3, n - 3);
+      v[k] = hex;
+    } else if (n == 0) {
+      timeouts++;
+    }
+  }
+  out["timeouts"] = timeouts;
+  out["ms"] = millis() - (uint32_t)out["t"];
 }
 
 void udsScan(uint8_t ecu, uint16_t from, uint16_t to, JsonObject out) {

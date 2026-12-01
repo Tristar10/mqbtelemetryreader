@@ -13,4 +13,6 @@ void udsSetEnabled(bool on);
 void udsWriteLiveJson(JsonObject out);
 void udsWriteStatusJson(JsonObject out);
 void udsReadDid(uint8_t ecu, uint16_t did, JsonObject out);  // ecu 0 engine, 1 gearbox
+// Reads a comma-separated list of hex DIDs (no 0x) in one go: {v:{"1000":"6D 00"}}.
+void udsReadMany(uint8_t ecu, const String& list, JsonObject out);
 void udsScan(uint8_t ecu, uint16_t from, uint16_t to, JsonObject out);
