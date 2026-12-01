@@ -67,6 +67,11 @@ const PollDid k_dids[] = {
   // ge_selector in GE_Fahrstufe codes (5 P 6 R 7 N 8 D 9 S 14 Tip 0 between)
   // so the app shows it like the tap did. 0x3808 = 8 - this (mirror).
   {1, 0x3809, "ge_selector",    1, false, 1.0f,                    0.0f},   // 8
+  // 0x3816 = engaged gear + 1 (drive 2026-12-01, rpm/speed per value:
+  // 2 -> 124, 3 -> 76, 4 -> 48.5, 5 -> 34.4, 6 -> 26.4 rpm per km/h = gears 1-5).
+  // 0 in P/N. Raw 1 assumed reverse (unconfirmed). Stored as GE_Zielgang codes:
+  // 0 P/N, 1-7, 8 R.
+  {1, 0x3816, "gear",           1, false, 1.0f,                    0.0f},   // 9
 };
 // clang-format on
 constexpr size_t k_did_count = sizeof(k_dids) / sizeof(k_dids[0]);
@@ -75,8 +80,8 @@ constexpr int8_t ROT = -1;  // next entry of k_rotation
 #if OBD_ON_B
 // rpm, pedal, temperatures come from OpenHaldex (ESP-NOW), not polled.
 // MAP / timing in 2 of every 3 slots, the rest rotate.
-const int8_t k_sequence[] = {5, 0, 6, 5, 0, 8, 5, 0, ROT};
-const int8_t k_rotation[] = {1, 2, 7, 3, 4};
+const int8_t k_sequence[] = {5, 0, 9, 5, 0, 6, 5, 0, 9, 5, 0, ROT};
+const int8_t k_rotation[] = {1, 8, 2, 7, 3, 8, 4};
 #else
 // Tap supplies the rest: timing every other request, each knock cylinder every 8th.
 const int8_t k_sequence[] = {0, 1, 0, 2, 0, 3, 0, 4};
@@ -406,6 +411,9 @@ void pollTask(void*) {
         static const float k_fahrstufe[10] = {5, 6, 7, 8, 0, 9, 14, 0, 0, 0};
         const int raw = (int)value;
         value = raw >= 0 && raw < 10 ? k_fahrstufe[raw] : 0.0f;
+      } else if (idx == 9) {
+        const int raw = (int)value;
+        value = raw >= 2 && raw <= 8 ? raw - 1 : raw == 1 ? 8.0f : 0.0f;
       }
       store(p.key, value);
 #if OBD_ON_B
