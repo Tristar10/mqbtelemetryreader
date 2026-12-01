@@ -5,7 +5,7 @@ port and (eventually) feeds it to RaceChrono alongside OpenHaldex-S3.
 
 Target car: Audi 8S TT, Simos18.10. Hardware: LilyGo T-2CAN (ESP32-S3).
 
-## Status: v0.0.9 - RaceChrono hub (BLE) + OpenHaldex link (ESP-NOW)
+## Status: v0.1.0 - powertrain tap verified; RaceChrono hub, cockpit sender, app service
 
 Role (agreed 2026-11-29): this board is the **single RaceChrono device**.
 RaceChrono accepts only one DIY BLE device, and this board doesn't control the
@@ -42,8 +42,36 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
 - Web page: **Start live**, **Listen 15 s**, **Status** (BLE, ESP-NOW link,
   free internal RAM). USB serial: 10 Hz CSV.
 
-Next: TTG1 engine channels to the MMI as sender key 1 (tt-zoom support pending),
-app engine service 4f480101.
+- **Virtual cockpit (MMI)** sender (`src/mmi_link.cpp`): joins the MMI hotspot
+  (set SSID/password on the web page, "Cockpit (MMI hotspot)"), finds the head
+  unit in UDP 49153-49162 and streams TTG1 at 20 Hz as **sender key 1**, same
+  protocol as OpenHaldex `docs/MMI_LINK.md`. Channels, only while fresh
+  (< 500 ms): 1 rpm, 3 pedal %, 5 coolant, 6 oil, 7 IAT degC, 8 boost kPa
+  gauge (>= 0), 13 gear (raw nibble), 18 oil pressure bar, **30 engine torque
+  Nm** (new). Never sends TTP1/TTR1, ignores TTC1: Haldex commands stay on
+  OpenHaldex. Needs the tt-zoom key-1 receiver on the head unit. `mmi` in
+  `/api/status`.
+- **OpenHaldex app engine service** `4f480101-0000-4c44-8000-4f70656e4844`
+  (advertised), characteristic `4f480104-...` READ + NOTIFY at 10 Hz, 24 bytes
+  little-endian; missing values u8 0xFF / u16 0xFFFF / s16 0x7FFF:
+
+  | Bytes | Value |
+  |---|---|
+  | 0 | layout version (1) |
+  | 1 | flags: 0 powertrain fresh, 1 OpenHaldex ESP-NOW link, 2 cockpit link, 3 ignition on, 4 ignition signal present |
+  | 2-3 | rpm u16 |
+  | 4-5 / 6-7 | engine actual / requested torque Nm s16 |
+  | 8-9 | boost gauge mbar s16 (absolute - 1000, negative = vacuum) |
+  | 10-11 | relative manifold pressure mbar u16 |
+  | 12 | pedal 0.5 % (0-200) |
+  | 13 | gear, raw MO_Istgang nibble |
+  | 14 / 15 / 16 | coolant / oil / intake air degC + 40 |
+  | 17 | oil pressure 0.1 bar |
+  | 18-19 | powertrain frames/s u16 |
+  | 20-21 | rpm frame age ms u16 |
+  | 22-23 | board uptime s u16 |
+
+  The app side lives in OpenHaldex-S3 `ios/`.
 
 ## Wiring
 

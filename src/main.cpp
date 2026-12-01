@@ -11,6 +11,7 @@
 #include "config.h"
 #include "espnow_rx.h"
 #include "obd_can.h"
+#include "mmi_link.h"
 #include "power.h"
 #include "pt_listen.h"
 #include "rc_ble.h"
@@ -30,12 +31,18 @@ table{border-collapse:collapse;width:100%;max-width:480px}td{padding:6px;border-
 td:last-child{text-align:right;font-variant-numeric:tabular-nums}
 pre{white-space:pre-wrap;word-break:break-all;background:#1c1c1c;padding:8px;border-radius:8px;font-size:12px}
 .muted{color:#999}
+input{font-size:16px;padding:8px;margin:4px 0;width:100%;max-width:320px;box-sizing:border-box;border-radius:6px;border:1px solid #444;background:#1c1c1c;color:#eee}
 </style></head><body>
 <h2>MQB Telemetry Reader <span class="muted" id="ver"></span></h2>
 <button id="live">Start live</button><button id="probe">Run probe</button><button id="selftest">Bench self-test</button><button id="sniff">Listen 15 s</button><button id="stat">Status</button>
 <div id="status" class="muted"></div>
 <table id="values"></table>
 <pre id="out"></pre>
+<details id="wifibox"><summary>Cockpit (MMI hotspot)</summary>
+<p class="muted">Same hotspot OpenHaldex joins. Leave target blank in the car.</p>
+<input id="ssid" placeholder="Hotspot SSID"><br><input id="pass" type="password" placeholder="Password"><br>
+<input id="target" placeholder="Bench target IP (optional)"><br><button id="savewifi">Save and join</button>
+</details>
 <script>
 const $=id=>document.getElementById(id);
 let timer=null;
@@ -80,6 +87,11 @@ $('stat').onclick=async()=>{
   const j=await (await fetch('/api/status')).json();
   $('out').textContent=JSON.stringify(j,null,2);
 };
+$('savewifi').onclick=async()=>{
+  const b=new URLSearchParams({ssid:$('ssid').value,pass:$('pass').value,target:$('target').value});
+  const j=await (await fetch('/api/wifi',{method:'POST',body:b})).json();
+  $('out').textContent=JSON.stringify(j,null,2);
+};
 $('sniff').onclick=async()=>{
   if(timer){clearTimeout(timer);timer=null;$('live').textContent='Start live';}
   $('out').textContent='Listening silently for 15 s...';
@@ -104,9 +116,21 @@ static void handleStatus() {
   rcBleWriteStatusJson(doc["racechrono"].to<JsonObject>());
   espnowRxWriteStatusJson(doc["openhaldex"].to<JsonObject>());
   powerWriteStatusJson(doc["power"].to<JsonObject>());
+  mmiLinkWriteStatusJson(doc["mmi"].to<JsonObject>());
 #endif
   doc["heapInternalFree"] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   doc["heapInternalMin"] = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+  sendJson(doc);
+}
+
+static void handleWifi() {
+  JsonDocument doc;
+  const bool ok = mmiLinkConfigure(server.arg("ssid"), server.arg("pass"), server.arg("target"));
+  doc["ok"] = ok;
+  if (!ok) {
+    doc["error"] = "target must be an IP address or blank";
+  }
+  mmiLinkWriteStatusJson(doc["mmi"].to<JsonObject>());
   sendJson(doc);
 }
 
@@ -197,6 +221,7 @@ void setup() {
   Serial.printf("AP %s ready at %s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
 #if !ENABLE_OBD_POLLING
   espnowRxStart();
+  mmiLinkInit();
 #endif
 
   server.on("/", HTTP_GET, [] { server.send_P(200, "text/html", k_index_html); });
@@ -208,6 +233,9 @@ void setup() {
   server.on("/api/selftest", HTTP_POST, handleSelftest);
 #endif
   server.on("/api/sniff", HTTP_POST, handleSniff);
+#if !ENABLE_OBD_POLLING
+  server.on("/api/wifi", HTTP_POST, handleWifi);
+#endif
   server.begin();
 #if !ENABLE_OBD_POLLING
   powerStart();
@@ -248,6 +276,7 @@ void loop() {
   handleSerialCommands();
 #if !ENABLE_OBD_POLLING
   espnowRxTick();
+  mmiLinkTick();
   // CSV of decoded values on USB serial at 10 Hz.
   static uint32_t last_print = 0;
   if (millis() - last_print >= 100) {

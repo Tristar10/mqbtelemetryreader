@@ -6,6 +6,7 @@
 #include <math.h>
 
 #include "espnow_rx.h"
+#include "mmi_link.h"
 #include "pt_listen.h"
 
 #include "freertos/FreeRTOS.h"
@@ -26,6 +27,12 @@ constexpr uint32_t kPidChassis = 0xFFFF0002UL;
 constexpr uint32_t kPidWheels = 0xFFFF0003UL;
 constexpr uint32_t kPidEngine = 0xFFFF0004UL;
 constexpr uint32_t kPidPowertrain = 0xFFFF0005UL;  // this board only, see buildDecoded()
+
+// OpenHaldex app engine service (same UUID family as the OpenHaldex API service
+// 4f480001; the app finds this board by 4f480101, see docs in README).
+constexpr char kEngineServiceUuid[] = "4f480101-0000-4c44-8000-4f70656e4844";
+constexpr char kEngineLiveUuid[] = "4f480104-0000-4c44-8000-4f70656e4844";
+constexpr uint32_t kEngineLiveIntervalMs = 100;  // 10 Hz, like the OpenHaldex live status
 
 constexpr uint16_t kMinNotifyIntervalMs = 20;  // max 50 Hz per selected PID
 constexpr uint16_t kDefaultTelemetryIntervalMs = 50;
@@ -229,6 +236,99 @@ void buildDecoded(uint8_t out[5][8]) {
   out[4][7] = (linked ? 0x01 : 0) | (pt_fresh ? 0x02 : 0);
 }
 
+NimBLECharacteristic* g_engine_live = nullptr;
+volatile int g_engine_subscribers = 0;
+uint32_t g_engine_notified = 0;
+
+void putLe16(uint8_t* p, uint16_t v) {
+  p[0] = (uint8_t)v;
+  p[1] = (uint8_t)(v >> 8);
+}
+
+// App engine live status, 4f480104, 24 bytes, little-endian (like OpenHaldex's
+// 4f480004). Missing/stale values: u8 0xFF, u16 0xFFFF, s16 0x7FFF.
+//  0  layout version (1)
+//  1  flags: 0 powertrain fresh, 1 OpenHaldex ESP-NOW link, 2 cockpit (MMI) link,
+//            3 ignition on (ZAS_Kl_15), 4 ignition signal present on this bus
+//  2-3   rpm, u16
+//  4-5   engine actual torque Nm, s16      6-7 requested torque Nm, s16
+//  8-9   boost gauge mbar, s16 (absolute - 1000; negative = vacuum)
+//  10-11 relative manifold pressure mbar, u16
+//  12    pedal 0.5 %, u8 (0-200)            13 gear, raw MO_Istgang nibble
+//  14    coolant degC + 40                  15 oil degC + 40
+//  16    intake air degC + 40               17 oil pressure 0.1 bar
+//  18-19 powertrain frames/s, u16           20-21 rpm frame age ms, u16 (cap 65534)
+//  22-23 board uptime s, u16
+void buildEngineLive(uint8_t p[24]) {
+  static uint32_t last_ms = 0;
+  static uint32_t last_frames = 0;
+  static uint16_t fps = 0;
+  memset(p, 0, 24);
+  p[0] = 1;
+  float v;
+  uint8_t flags = 0;
+  const auto u8v = [](float x, float scale, float offset) -> uint8_t {
+    return (uint8_t)constrain(lroundf(x * scale + offset), 0L, 254L);
+  };
+  if (ptGet("rpm", v, kFreshMs)) {
+    flags |= 0x01;
+    putLe16(p + 2, (uint16_t)constrain(lroundf(v), 0L, 65534L));
+  } else {
+    putLe16(p + 2, 0xFFFF);
+  }
+  putLe16(p + 4, ptGet("torque_nm", v, kFreshMs) ? (uint16_t)(int16_t)lroundf(v) : 0x7FFF);
+  putLe16(p + 6, ptGet("torque_req_nm", v, kFreshMs) ? (uint16_t)(int16_t)lroundf(v) : 0x7FFF);
+  putLe16(p + 8, ptGet("boost_abs_bar", v, kFreshMs) ? (uint16_t)(int16_t)lroundf(v * 1000.0f - 1000.0f) : 0x7FFF);
+  putLe16(p + 10, ptGet("map_rel_mbar", v, kFreshMs) ? (uint16_t)constrain(lroundf(v), 0L, 65534L) : 0xFFFF);
+  p[12] = ptGet("pedal_pct", v, kFreshMs) ? u8v(v, 2.0f, 0.0f) : 0xFF;
+  p[13] = ptGet("gear", v, kFreshMs) ? (uint8_t)lroundf(v) : 0xFF;
+  p[14] = ptGet("coolant_c", v, kFreshMs) ? u8v(v, 1.0f, 40.0f) : 0xFF;
+  p[15] = ptGet("oil_temp_c", v, kFreshMs) ? u8v(v, 1.0f, 40.0f) : 0xFF;
+  p[16] = ptGet("iat_c", v, kFreshMs) ? u8v(v, 1.0f, 40.0f) : 0xFF;
+  p[17] = ptGet("oil_press_bar", v, kFreshMs) ? u8v(v, 10.0f, 0.0f) : 0xFF;
+  uint8_t tmp[8];
+  if (espnowRxGet(kPidTelemetry, tmp, kFreshMs)) {
+    flags |= 0x02;
+  }
+  if (mmiLinkLinked()) {
+    flags |= 0x04;
+  }
+  if (ptGet("kl15", v, 2000)) {
+    flags |= 0x10 | (v > 0.5f ? 0x08 : 0);
+  }
+  p[1] = flags;
+  const uint32_t now = millis();
+  const uint32_t frames = ptFramesTotal();
+  if (now - last_ms >= 1000) {
+    fps = (uint16_t)min((uint32_t)65534, (uint32_t)((frames - last_frames) * 1000ULL / (now - last_ms)));
+    last_ms = now;
+    last_frames = frames;
+  }
+  putLe16(p + 18, fps);
+  const uint32_t age = ptAgeMs("rpm");
+  putLe16(p + 20, (uint16_t)min(age, (uint32_t)65534));
+  putLe16(p + 22, (uint16_t)min(now / 1000, (uint32_t)65535));
+}
+
+class EngineLiveCallbacks final : public NimBLECharacteristicCallbacks {
+  void onSubscribe(NimBLECharacteristic* c, NimBLEConnInfo& info, uint16_t sub_value) override {
+    (void)c;
+    (void)info;
+    // NimBLE calls this once per change per connection.
+    g_engine_subscribers += sub_value ? 1 : -1;
+    if (g_engine_subscribers < 0) {
+      g_engine_subscribers = 0;
+    }
+  }
+  void onRead(NimBLECharacteristic* c, NimBLEConnInfo& info) override {
+    (void)info;
+    uint8_t p[24];
+    buildEngineLive(p);
+    c->setValue(p, sizeof(p));
+  }
+};
+EngineLiveCallbacks g_engine_cb;
+
 uint8_t setSubscriber(uint16_t conn, bool subscribed) {
   uint8_t count = 0;
   portENTER_CRITICAL(&g_sub_lock);
@@ -273,9 +373,11 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
     NimBLEDevice::startAdvertising();  // allow a second central (the app)
   }
   void onDisconnect(NimBLEServer* server, NimBLEConnInfo& info, int reason) override {
-    (void)server;
     (void)reason;
     subscriberChanged(info.getConnHandle(), false);
+    if (server->getConnectedCount() == 0) {
+      g_engine_subscribers = 0;
+    }
     NimBLEDevice::startAdvertising();
   }
 };
@@ -315,9 +417,18 @@ FilterCallbacks g_filter_cb;
 void telemetryTask(void*) {
   Packet p = {};
   uint32_t last_decoded = 0;
+  uint32_t last_engine = 0;
   constexpr uint32_t kDecodedPids[5] = {kPidTelemetry, kPidChassis, kPidWheels, kPidEngine, kPidPowertrain};
   for (;;) {
     const uint32_t now = millis();
+    if (g_engine_live && g_engine_subscribers > 0 && (now - last_engine) >= kEngineLiveIntervalMs) {
+      last_engine = now;
+      uint8_t live[24];
+      buildEngineLive(live);
+      if (g_engine_live->notify(live, sizeof(live))) {
+        g_engine_notified++;
+      }
+    }
     if (g_subscribed && (now - last_decoded) >= kMinNotifyIntervalMs) {
       last_decoded = now;
       uint8_t out[5][8];
@@ -390,10 +501,21 @@ bool startBle() {
   filter->setCallbacks(&g_filter_cb);
   g_can_data->setCallbacks(&g_data_cb);
 
+  NimBLEService* engine = server->createService(NimBLEUUID(kEngineServiceUuid));
+  g_engine_live = engine ? engine->createCharacteristic(NimBLEUUID(kEngineLiveUuid),
+                                                        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY)
+                         : nullptr;
+  if (!g_engine_live) {
+    g_status = "engine service create failed";
+    return false;
+  }
+  g_engine_live->setCallbacks(&g_engine_cb);
+
   NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
   NimBLEAdvertisementData data;
   data.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
   data.addServiceUUID(NimBLEUUID(kRaceChronoServiceUuid));
+  data.addServiceUUID(NimBLEUUID(kEngineServiceUuid));  // 25 of 31 bytes; name is in the scan response
   NimBLEAdvertisementData scan;
   scan.setName(kDeviceName);
   adv->enableScanResponse(true);
@@ -454,4 +576,6 @@ void rcBleWriteStatusJson(JsonObject out) {
   out["subscribed"] = (bool)g_subscribed;
   out["notified"] = g_notified;
   out["dropped"] = g_dropped;
+  out["appSubscribers"] = (int)g_engine_subscribers;
+  out["appNotified"] = g_engine_notified;
 }

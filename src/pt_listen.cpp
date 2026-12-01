@@ -93,6 +93,25 @@ static void recordFrame(const twai_message_t& m) {
   portEXIT_CRITICAL(&g_lock);
 }
 
+uint32_t ptFramesTotal() {
+  portENTER_CRITICAL(&g_lock);
+  const uint32_t f = g_frames_total;
+  portEXIT_CRITICAL(&g_lock);
+  return f;
+}
+
+uint32_t ptAgeMs(const char* key) {
+  for (size_t s = 0; s < k_signal_count; s++) {
+    if (strcmp(k_signals[s].key, key) == 0) {
+      portENTER_CRITICAL(&g_lock);
+      const uint32_t t = g_value_ms[s];
+      portEXIT_CRITICAL(&g_lock);
+      return t ? millis() - t : UINT32_MAX;
+    }
+  }
+  return UINT32_MAX;
+}
+
 uint32_t ptLastFrameAgeMs() {
   const uint32_t last = g_last_frame_ms;
   return last ? millis() - last : UINT32_MAX;

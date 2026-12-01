@@ -29,3 +29,9 @@ void ptPrintSerialLine();
 
 // Milliseconds since any powertrain frame was received (UINT32_MAX = never).
 uint32_t ptLastFrameAgeMs();
+
+// Total frames received since boot.
+uint32_t ptFramesTotal();
+
+// Age of a decoded value in ms (UINT32_MAX = never seen).
+uint32_t ptAgeMs(const char* key);
