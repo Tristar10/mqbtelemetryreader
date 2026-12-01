@@ -104,7 +104,13 @@ size_t addIfFresh(uint8_t* buf, size_t len, uint8_t& count, uint16_t id, const c
   return addValue(buf, len, count, id, conv ? conv(v) : v);
 }
 
-float boostKpa(float abs_bar) { return fmaxf(0.0f, (abs_bar - 1.0f) * 100.0f); }
+// Gauge pressure in kPa, signed: vacuum shows negative (about -60 at idle), so a
+// live link is visible off boost. Relative to the measured ambient when known.
+float boostKpa(float abs_bar) {
+  float amb_kpa;
+  const float ref = udsGet("ambient_kpa", amb_kpa, 60000) ? amb_kpa / 100.0f : 1.0f;
+  return (abs_bar - ref) * 100.0f;
+}
 
 size_t buildDatagram(uint8_t* buf, uint16_t seq) {
   memcpy(buf, "TTG1", 4);
@@ -113,11 +119,15 @@ size_t buildDatagram(uint8_t* buf, uint16_t seq) {
   buf[10] = 0;
   uint8_t count = 0;
   size_t len = 12;
+#if !OBD_ON_B
+  // OBD build: these come from OpenHaldex (OHT1), which sends them to the head
+  // unit itself (key 0). Re-sending them here only adds a second, older copy.
   len = addIfFresh(buf, len, count, CH_RPM, "rpm");
   len = addIfFresh(buf, len, count, CH_PEDAL, "pedal_pct");
   len = addIfFresh(buf, len, count, CH_COOLANT, "coolant_c");
   len = addIfFresh(buf, len, count, CH_OIL, "oil_temp_c");
   len = addIfFresh(buf, len, count, CH_IAT, "iat_c");
+#endif
   len = addIfFresh(buf, len, count, CH_BOOST, "boost_abs_bar", boostKpa);
   len = addIfFresh(buf, len, count, CH_GEAR, "gear");
   len = addIfFresh(buf, len, count, CH_OIL_PRESS, "oil_press_bar");
