@@ -80,7 +80,14 @@ bool mcpStart() {
   for (MCP2515::RXF f : filters) {
     g_mcp.setFilter(f, false, ECU_RESPONSE_ID);
   }
-  return g_mcp.setNormalOneShotMode() == MCP2515::ERROR_OK;
+  // autowp-mcp2515 setNormalOneShotMode() always returns ERROR_FAIL: it compares
+  // CANSTAT.OPMOD (0xE0) against the OSM bit (0x08). Enter normal mode with the
+  // checked call, then add the one-shot bit (the mode stays normal).
+  if (g_mcp.setNormalMode() != MCP2515::ERROR_OK) {
+    return false;
+  }
+  g_mcp.setNormalOneShotMode();
+  return true;
 }
 
 void drain() {
