@@ -35,3 +35,10 @@ uint32_t ptFramesTotal();
 
 // Age of a decoded value in ms (UINT32_MAX = never seen).
 uint32_t ptAgeMs(const char* key);
+
+// Changes of the tracked signals (gear candidates, ignition) since boot or the
+// last clear, newest last (ring of 256).
+void ptWriteEventsJson(JsonObject out);
+
+// Clears the event ring and resets min/max to the current values.
+void ptClearStats();

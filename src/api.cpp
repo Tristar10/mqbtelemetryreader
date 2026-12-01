@@ -64,6 +64,17 @@ void apiDispatch(const String& method, const String& path, const String& query, 
     finish(doc, out);
     return;
   }
+  if (method == "GET" && path == "/api/events") {
+    ptWriteEventsJson(doc.to<JsonObject>());
+    finish(doc, out);
+    return;
+  }
+  if (method == "POST" && path == "/api/events/clear") {
+    ptClearStats();
+    doc["ok"] = true;
+    finish(doc, out);
+    return;
+  }
   if (method == "POST" && path == "/api/sniff") {
     const int seconds = constrain(queryInt(query, "s", 15), 1, 60);
     JsonObject root = doc.to<JsonObject>();
