@@ -131,9 +131,28 @@ int keyIndex(const char* key) {
 #if OBD_ON_B
 bool mcpStart() { return true; }  // TWAI is installed by obdCanInit()
 
+// Every frame seen on the OBD bus (diagnostics: who talks while parked).
+uint32_t g_rx_all = 0;
+uint16_t g_rx_ids[8] = {};
+uint8_t g_rx_id_n = 0;
+uint32_t g_rx_last_ms = 0;
+void noteRx(const twai_message_t& m) {
+  g_rx_all++;
+  g_rx_last_ms = millis();
+  for (uint8_t i = 0; i < g_rx_id_n; i++) {
+    if (g_rx_ids[i] == (uint16_t)m.identifier) {
+      return;
+    }
+  }
+  if (g_rx_id_n < 8) {
+    g_rx_ids[g_rx_id_n++] = (uint16_t)m.identifier;
+  }
+}
+
 void drain() {
   twai_message_t m;
   while (twai_receive(&m, 0) == ESP_OK) {
+    noteRx(m);
   }
 }
 
@@ -180,6 +199,7 @@ bool recvFrame(struct can_frame& f, uint32_t deadline) {
     if (twai_receive(&m, pdMS_TO_TICKS(left)) != ESP_OK) {
       return false;
     }
+    noteRx(m);
     if (!m.extd && !m.rtr && m.identifier == g_rx_id && m.data_length_code >= 1) {
       f.can_id = m.identifier;
       f.can_dlc = m.data_length_code;
@@ -533,6 +553,16 @@ void udsWriteStatusJson(JsonObject out) {
   out["txFail"] = g_tx_fail;
   out["rttMs"] = g_last_rtt;
   out["lastAnswerAgeMs"] = g_last_answer_ms ? millis() - g_last_answer_ms : 0;
+#if OBD_ON_B
+  out["busFrames"] = g_rx_all;
+  out["busLastAgeMs"] = g_rx_last_ms ? millis() - g_rx_last_ms : 0;
+  JsonArray ids = out["busIds"].to<JsonArray>();
+  for (uint8_t i = 0; i < g_rx_id_n; i++) {
+    char b[8];
+    snprintf(b, sizeof(b), "0x%03X", g_rx_ids[i]);
+    ids.add(b);
+  }
+#endif
 }
 
 static void hexInto(String& s, const uint8_t* d, size_t n) {

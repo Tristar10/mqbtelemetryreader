@@ -34,6 +34,7 @@ static const char* g_hold = "";
 static const char* g_source = "";
 static esp_sleep_wakeup_cause_t g_wake = ESP_SLEEP_WAKEUP_UNDEFINED;
 RTC_DATA_ATTR static uint32_t g_sleep_count = 0;
+RTC_DATA_ATTR static uint32_t g_pin_low_at_sleep = 0;  // RX already dominant -> instant wake
 
 static const char* wakeName() {
   switch (g_wake) {
@@ -109,6 +110,9 @@ static void enterSleep(const char* reason) {
 
   g_sleep_count++;
   delay(20);
+  if (rtc_gpio_get_level(k_can_rx_pin) == 0) {
+    g_pin_low_at_sleep++;
+  }
   esp_deep_sleep_start();
 }
 
@@ -142,6 +146,7 @@ void powerWriteStatusJson(JsonObject out) {
   out["enabled"] = (bool)SLEEP_ENABLED;
   out["wakeCause"] = wakeName();
   out["sleepCount"] = g_sleep_count;
+  out["pinLowAtSleep"] = g_pin_low_at_sleep;
   out["ignitionSource"] = g_source;
   out["noIgnitionMs"] = now - g_last_evidence_ms;
   const uint32_t quiet = ptLastFrameAgeMs();
