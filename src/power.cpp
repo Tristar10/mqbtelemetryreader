@@ -65,8 +65,13 @@ static const char* holdReason(uint32_t now) {
       g_last_evidence_ms = now;
     }
   } else if (ptGet("rpm", v, 2000)) {
+    // OBD-only: rpm comes from OpenHaldex over ESP-NOW, which keeps sending 0
+    // while its own board is awake with the ignition off. Only a turning engine
+    // counts (stop-start stops are covered by the ECU answering -> kl15).
     g_source = "engine_frames";
-    g_last_evidence_ms = now;
+    if (v > 50.0f) {
+      g_last_evidence_ms = now;
+    }
   } else {
     g_source = "none";
   }
