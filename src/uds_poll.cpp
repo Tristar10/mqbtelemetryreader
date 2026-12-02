@@ -414,6 +414,13 @@ void pollTask(void*) {
     const bool gated = !g_enabled || g_parked || !g_mcp_ok || !ignitionOn();
 #endif
     if (gated) {
+#if OBD_ON_B
+      if (!g_parked && g_mcp_ok) {
+        xSemaphoreTake(g_bus_lock, portMAX_DELAY);
+        drain();  // keep counting bus traffic while not polling
+        xSemaphoreGive(g_bus_lock);
+      }
+#endif
       vTaskDelay(pdMS_TO_TICKS(500));
       continue;
     }
