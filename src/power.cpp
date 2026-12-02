@@ -5,6 +5,7 @@
 #include <driver/rtc_io.h>
 #include <driver/twai.h>
 #include <esp_sleep.h>
+#include "tusb.h"
 
 #include "config.h"
 #include "pt_listen.h"
@@ -79,7 +80,10 @@ static const char* holdReason(uint32_t now) {
   if (g_override) {
     return "boot_button";
   }
-  if ((bool)USB) {
+  // The S3 has no VBUS sensing here: after the cable is pulled TinyUSB still
+  // reports "mounted", but the idle bus puts the device into suspend. A sleeping
+  // laptop suspends it too, which is fine to sleep on.
+  if ((bool)USB && !tud_suspended()) {
     return "usb_host";
   }
   if (WiFi.softAPgetStationNum() > 0) {
@@ -145,5 +149,7 @@ void powerWriteStatusJson(JsonObject out) {
     out["busQuietMs"] = quiet;
   }
   out["heldBy"] = g_hold;
+  out["usbMounted"] = (bool)USB;
+  out["usbSuspended"] = tud_suspended();
   out["sleepAfterMs"] = SLEEP_IGN_OFF_MS;
 }
