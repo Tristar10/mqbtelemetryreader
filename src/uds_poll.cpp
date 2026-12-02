@@ -14,6 +14,7 @@
 
 #if OBD_ON_B
 #include <driver/twai.h>
+#include <esp_sleep.h>
 #endif
 
 // UDS polling of the engine ECU through the OBD port, on the T-2CAN's second
@@ -136,9 +137,13 @@ uint32_t g_rx_all = 0;
 uint16_t g_rx_ids[8] = {};
 uint8_t g_rx_id_n = 0;
 uint32_t g_rx_last_ms = 0;
+uint32_t g_others_ms = 0;  // last frame that isn't the gateway's 0x010 keep-alive
 void noteRx(const twai_message_t& m) {
   g_rx_all++;
   g_rx_last_ms = millis();
+  if (m.identifier != 0x010) {
+    g_others_ms = g_rx_last_ms ? g_rx_last_ms : 1;
+  }
   for (uint8_t i = 0; i < g_rx_id_n; i++) {
     if (g_rx_ids[i] == (uint16_t)m.identifier) {
       return;
@@ -404,12 +409,46 @@ int nextIndex(size_t& step, size_t& rot) {
   return 0;
 }
 
+#if OBD_ON_B
+// Parked standby. Our requests wake the car's gateway, which then sends 0x010 on
+// the OBD port twice a second -- that kept the gateway awake and woke this board
+// straight out of deep sleep. So once the ECU has been silent for a while, stop
+// asking. Resume when the engine turns (OpenHaldex rpm) or someone else talks on
+// the OBD port (anything but 0x010). After a CAN wake from deep sleep, start in
+// standby for the same reason.
+constexpr uint32_t k_standby_after_ms = 15000;
+bool g_standby = false;
+uint32_t g_resume_ms = 0;
+
+void updateStandby() {
+  const uint32_t now = millis();
+  float rpm;
+  const bool engine = ptGet("rpm", rpm, 2000) && rpm > 50.0f;
+  const bool others = g_others_ms && now - g_others_ms < 3000;
+  if (g_standby) {
+    if (engine || others) {
+      g_standby = false;
+      g_resume_ms = now;
+      g_fails_in_row = 0;
+      Serial.printf("[uds] standby off (%s)\n", engine ? "engine turning" : "OBD traffic");
+    }
+    return;
+  }
+  const uint32_t last = g_last_answer_ms && (int32_t)(g_last_answer_ms - g_resume_ms) > 0 ? g_last_answer_ms : g_resume_ms;
+  if (!engine && now - last > k_standby_after_ms) {
+    g_standby = true;
+    Serial.println("[uds] ECU silent, standby (no requests until the engine turns or the OBD port talks)");
+  }
+}
+#endif
+
 void pollTask(void*) {
   size_t step = 0;
   size_t rot = 0;
   for (;;) {
 #if OBD_ON_B
-    const bool gated = !g_enabled || g_parked || !g_mcp_ok;  // ignition = ECU answering
+    updateStandby();
+    const bool gated = !g_enabled || g_parked || !g_mcp_ok || g_standby;  // ignition = ECU answering
 #else
     const bool gated = !g_enabled || g_parked || !g_mcp_ok || !ignitionOn();
 #endif
@@ -480,6 +519,10 @@ void udsPollStart() {
   }
   g_bus_lock = xSemaphoreCreateMutex();
   g_mcp_ok = mcpStart();
+#if OBD_ON_B
+  g_resume_ms = millis();
+  g_standby = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0;
+#endif
   Serial.printf("[uds] %s %s, polling %s\n", OBD_ON_B ? "TWAI (B)" : "MCP2515 (A)", g_mcp_ok ? "ready" : "FAILED",
                 g_enabled ? "on" : "off");
   xTaskCreatePinnedToCore(pollTask, "udsPoll", 4096, nullptr, 2, nullptr, 1);
@@ -540,7 +583,11 @@ void udsWriteStatusJson(JsonObject out) {
   out["enabled"] = g_enabled;
   out["port"] = OBD_ON_B ? "B (TWAI)" : "A (MCP2515)";
   out["mcp2515"] = g_mcp_ok;  // transport ready (name kept for the app)
-  out["polling"] = g_enabled && g_mcp_ok && !g_parked && (OBD_ON_B || ignitionOn());
+#if OBD_ON_B
+  out["polling"] = g_enabled && g_mcp_ok && !g_parked && !g_standby;
+#else
+  out["polling"] = g_enabled && g_mcp_ok && !g_parked && ignitionOn();
+#endif
   out["ecuAnswering"] = ignitionOn();
   out["failsInRow"] = g_fails_in_row;
   out["foreignAnswers"] = g_foreign;
@@ -561,6 +608,7 @@ void udsWriteStatusJson(JsonObject out) {
   out["rttMs"] = g_last_rtt;
   out["lastAnswerAgeMs"] = g_last_answer_ms ? millis() - g_last_answer_ms : 0;
 #if OBD_ON_B
+  out["standby"] = g_standby;
   out["busFrames"] = g_rx_all;
   out["busLastAgeMs"] = g_rx_last_ms ? millis() - g_rx_last_ms : 0;
   JsonArray ids = out["busIds"].to<JsonArray>();
