@@ -25,6 +25,7 @@ static uint8_t g_sender_mac[6];
 static bool g_started = false;
 static uint8_t g_channel = 1;
 static uint32_t g_hop_failures = 0;
+static esp_err_t g_ps_result = ESP_FAIL;
 
 static uint16_t get16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t get32(const uint8_t* p) {
@@ -98,6 +99,17 @@ void espnowRxTick() {
   static uint32_t last_hop = 0;
   const uint32_t now = millis();
 
+  static bool ps_done = false;
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!ps_done) {
+      g_ps_result = esp_wifi_set_ps(WIFI_PS_NONE);
+      Serial.printf("[espnow] STA joined: power save off -> %s\n", esp_err_to_name(g_ps_result));
+      ps_done = true;
+    }
+  } else {
+    ps_done = false;
+  }
+
   bool linked;
   portENTER_CRITICAL(&g_lock);
   linked = g_last_rx_ms != 0 && (now - g_last_rx_ms) < k_lost_after_ms;
@@ -152,6 +164,16 @@ void espnowRxWriteStatusJson(JsonObject out) {
   const uint32_t now = millis();
   out["started"] = g_started;
   out["channel"] = g_channel;
+  uint8_t primary = 0;
+  wifi_second_chan_t second;
+  if (esp_wifi_get_channel(&primary, &second) == ESP_OK) {
+    out["radioChannel"] = primary;
+  }
+  wifi_ps_type_t ps;
+  if (esp_wifi_get_ps(&ps) == ESP_OK) {
+    out["powerSave"] = ps == WIFI_PS_NONE ? "none" : ps == WIFI_PS_MIN_MODEM ? "min_modem" : "max_modem";
+  }
+  out["psSet"] = esp_err_to_name(g_ps_result);
   out["linked"] = last_rx != 0 && (now - last_rx) < k_lost_after_ms;
   out["packets"] = packets;
   out["lost"] = lost;
