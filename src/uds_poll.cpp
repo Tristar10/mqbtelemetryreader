@@ -137,11 +137,14 @@ uint32_t g_rx_all = 0;
 uint16_t g_rx_ids[8] = {};
 uint8_t g_rx_id_n = 0;
 uint32_t g_rx_last_ms = 0;
-uint32_t g_others_ms = 0;  // last frame that isn't the gateway's 0x010 keep-alive
+// Last frame that could mean someone else woke the car: not the gateway's 0x010
+// keep-alive and not an ECU reply (0x7E8-0x7EF) -- late replies to our own last
+// requests used to pull us straight back out of standby.
+uint32_t g_others_ms = 0;
 void noteRx(const twai_message_t& m) {
   g_rx_all++;
   g_rx_last_ms = millis();
-  if (m.identifier != 0x010) {
+  if (m.identifier != 0x010 && !(m.identifier >= 0x7E8 && m.identifier <= 0x7EF)) {
     g_others_ms = g_rx_last_ms ? g_rx_last_ms : 1;
   }
   for (uint8_t i = 0; i < g_rx_id_n; i++) {
@@ -417,15 +420,28 @@ int nextIndex(size_t& step, size_t& rot) {
 // the OBD port (anything but 0x010). After a CAN wake from deep sleep, start in
 // standby for the same reason.
 constexpr uint32_t k_standby_after_ms = 15000;
+// Traffic only counts if it starts >1 s after entering standby (stragglers from
+// our own last requests). After 3 resumes on traffic that never got an ECU answer,
+// traffic is ignored until the engine turns or the ECU answers again.
+constexpr uint32_t k_standby_settle_ms = 1000;
+constexpr uint8_t k_max_false_wakes = 3;
 bool g_standby = false;
 uint32_t g_resume_ms = 0;
+uint32_t g_standby_ms = 0;
+uint8_t g_false_wakes = 0;
 
 void updateStandby() {
   const uint32_t now = millis();
   float rpm;
   const bool engine = ptGet("rpm", rpm, 2000) && rpm > 50.0f;
-  const bool others = g_others_ms && now - g_others_ms < 3000;
+  const bool answered = g_last_answer_ms && (int32_t)(g_last_answer_ms - g_resume_ms) > 0;
+  if (engine || answered) {
+    g_false_wakes = 0;
+  }
   if (g_standby) {
+    const bool others = g_false_wakes < k_max_false_wakes && g_others_ms &&
+                        (int32_t)(g_others_ms - g_standby_ms) > (int32_t)k_standby_settle_ms &&
+                        now - g_others_ms < 3000;
     if (engine || others) {
       g_standby = false;
       g_resume_ms = now;
@@ -434,9 +450,13 @@ void updateStandby() {
     }
     return;
   }
-  const uint32_t last = g_last_answer_ms && (int32_t)(g_last_answer_ms - g_resume_ms) > 0 ? g_last_answer_ms : g_resume_ms;
+  const uint32_t last = answered ? g_last_answer_ms : g_resume_ms;
   if (!engine && now - last > k_standby_after_ms) {
     g_standby = true;
+    g_standby_ms = now;
+    if (!answered && g_false_wakes < 255) {
+      g_false_wakes++;
+    }
     Serial.println("[uds] ECU silent, standby (no requests until the engine turns or the OBD port talks)");
   }
 }
@@ -522,6 +542,7 @@ void udsPollStart() {
 #if OBD_ON_B
   g_resume_ms = millis();
   g_standby = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0;
+  g_standby_ms = millis();
 #endif
   Serial.printf("[uds] %s %s, polling %s\n", OBD_ON_B ? "TWAI (B)" : "MCP2515 (A)", g_mcp_ok ? "ready" : "FAILED",
                 g_enabled ? "on" : "off");
@@ -609,6 +630,7 @@ void udsWriteStatusJson(JsonObject out) {
   out["lastAnswerAgeMs"] = g_last_answer_ms ? millis() - g_last_answer_ms : 0;
 #if OBD_ON_B
   out["standby"] = g_standby;
+  out["falseWakes"] = g_false_wakes;
   out["busFrames"] = g_rx_all;
   out["busLastAgeMs"] = g_rx_last_ms ? millis() - g_rx_last_ms : 0;
   JsonArray ids = out["busIds"].to<JsonArray>();
