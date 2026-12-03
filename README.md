@@ -23,7 +23,8 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
     0002 gear (6, GE_Zielgang: 0 P/N, 1-7, 8 R); 0004 coolant/oil/IAT (0-2), boost (4),
     oil pressure (5). Everything else passes through.
   - PID 0xFFFF0005 (this board only, big-endian): 0-1 engine actual torque Nm
-    `bytesToInt(raw,0,2)`; 2-3 requested torque Nm `bytesToInt(raw,2,2)`; 4-5
+    `bytesToInt(raw,0,2)`; 2-3 OBD mode: boost (gauge) vs measured ambient, signed,
+    `bytesToInt(raw,2,2) / 1000.0` bar (tap mode: requested torque Nm); 4-5
     relative MAP mbar `bytesToUint(raw,4,2)`; 6 boost gauge `G * 0.02` bar;
     7 flags (bit0 OpenHaldex link, bit1 powertrain fresh, bits 4-7 selector 5 P/6 R/7 N/8 D/9 S).
   - Any raw powertrain CAN ID can be added as its own PID.

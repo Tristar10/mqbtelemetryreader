@@ -182,8 +182,9 @@ void put16be(uint8_t* p, uint16_t v) {
 // powertrain value is fresh. Layouts: OpenHaldex-S3 docs/RACECHRONO_BLE.md.
 //
 // 0xFFFF0005 (this board only, big-endian):
-//  0-1 engine actual torque, Nm, int16 (MO_Mom_Ist_Summe)
-//  2-3 engine requested torque, Nm, int16 (MO_Mom_Soll_Roh)
+//  0-1 engine actual torque, Nm, int16 (OBD: ECU DID 0x437C; tap: MO_Mom_Ist_Summe)
+//  2-3 OBD mode: boost (gauge) mbar int16 vs measured ambient, negative = vacuum;
+//      powertrain-tap mode: engine requested torque, Nm, int16 (MO_Mom_Soll_Roh)
 //  4-5 relative manifold pressure, mbar, uint16 (MO_rel_Saugrohrdruck)
 //  6   boost (gauge), 0.02 bar, uint8 (same scaling as 0004 byte 4)
 //  7   bit0 OpenHaldex link up, bit1 powertrain CAN fresh,
@@ -191,6 +192,14 @@ void put16be(uint8_t* p, uint16_t v) {
 // 0xFFFF0006 (ECU over OBD, big-endian): 0-1 ignition timing 0.01 deg int16
 //  (0x7FFF = none); 2-5 knock retard cyl 1-4, 0.1 deg int8 (0x7F = none);
 //  6 worst knock 0.1 deg int8; 7 bit0 timing fresh.
+// Boost relative to the measured ambient (ECU 0x13CA), falling back to 1 bar;
+// negative = vacuum. Same reference as the cockpit's ch 8.
+float boostGaugeBar(float abs_bar) {
+  float amb_kpa;
+  const float ref = udsGet("ambient_kpa", amb_kpa, 60000) ? amb_kpa / 100.0f : 1.0f;
+  return abs_bar - ref;
+}
+
 void buildDecoded(uint8_t out[6][8]) {
   const uint32_t pids[4] = {kPidTelemetry, kPidChassis, kPidWheels, kPidEngine};
   bool linked = false;
@@ -225,10 +234,13 @@ void buildDecoded(uint8_t out[6][8]) {
     out[3][2] = temp40(v);
   }
   if (ptGet("boost_abs_bar", v, kFreshMs)) {
-    const float gauge_bar = v > 1.0f ? v - 1.0f : 0.0f;
-    const uint8_t b = (uint8_t)constrain(lroundf(gauge_bar / 0.02f), 0L, 255L);
+    const float gauge_bar = boostGaugeBar(v);
+    const uint8_t b = (uint8_t)constrain(lroundf(gauge_bar / 0.02f), 0L, 255L);  // >= 0 (OpenHaldex layout)
     out[3][4] = b;
     out[4][6] = b;
+#if OBD_ON_B
+    put16be(&out[4][2], (uint16_t)(int16_t)lroundf(gauge_bar * 1000.0f));  // signed mbar, vacuum < 0
+#endif
   }
   if (ptGet("oil_press_bar", v, kFreshMs)) {
     out[3][5] = (uint8_t)constrain(lroundf(v * 10.0f), 0L, 255L);
@@ -236,9 +248,11 @@ void buildDecoded(uint8_t out[6][8]) {
   if (ptGet("torque_nm", v, kFreshMs)) {
     put16be(&out[4][0], (uint16_t)(int16_t)lroundf(v));
   }
+#if !OBD_ON_B
   if (ptGet("torque_req_nm", v, kFreshMs)) {
     put16be(&out[4][2], (uint16_t)(int16_t)lroundf(v));
   }
+#endif
   if (ptGet("map_rel_mbar", v, kFreshMs)) {
     put16be(&out[4][4], (uint16_t)constrain(lroundf(v), 0L, 65535L));
   }
@@ -283,7 +297,7 @@ void putLe16(uint8_t* p, uint16_t v) {
 //            3 ignition on (ZAS_Kl_15), 4 ignition signal present on this bus
 //  2-3   rpm, u16
 //  4-5   engine actual torque Nm, s16      6-7 requested torque Nm, s16
-//  8-9   boost gauge mbar, s16 (absolute - 1000; negative = vacuum)
+//  8-9   boost gauge mbar, s16 (absolute - measured ambient; negative = vacuum)
 //  10-11 relative manifold pressure mbar, u16
 //  12    pedal 0.5 %, u8 (0-200)            13 gear GE_Zielgang: 0 P/N, 1-7, 8 R
 //  14    coolant degC + 40                  15 oil degC + 40
@@ -311,7 +325,7 @@ void buildEngineLive(uint8_t p[31]) {
   }
   putLe16(p + 4, ptGet("torque_nm", v, kFreshMs) ? (uint16_t)(int16_t)lroundf(v) : 0x7FFF);
   putLe16(p + 6, ptGet("torque_req_nm", v, kFreshMs) ? (uint16_t)(int16_t)lroundf(v) : 0x7FFF);
-  putLe16(p + 8, ptGet("boost_abs_bar", v, kFreshMs) ? (uint16_t)(int16_t)lroundf(v * 1000.0f - 1000.0f) : 0x7FFF);
+  putLe16(p + 8, ptGet("boost_abs_bar", v, kFreshMs) ? (uint16_t)(int16_t)lroundf(boostGaugeBar(v) * 1000.0f) : 0x7FFF);
   putLe16(p + 10, ptGet("map_rel_mbar", v, kFreshMs) ? (uint16_t)constrain(lroundf(v), 0L, 65534L) : 0xFFFF);
   p[12] = ptGet("pedal_pct", v, kFreshMs) ? u8v(v, 2.0f, 0.0f) : 0xFF;
   p[13] = ptGet("gear", v, kFreshMs) ? (uint8_t)lroundf(v) : 0xFF;
