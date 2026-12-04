@@ -80,9 +80,11 @@ constexpr int8_t k_map_index = 5;
 constexpr int8_t ROT = -1;  // next entry of k_rotation
 #if OBD_ON_B
 // rpm, pedal, temperatures come from OpenHaldex (ESP-NOW), not polled.
-// MAP / timing in 2 of every 3 slots, the rest rotate.
-const int8_t k_sequence[] = {5, 0, 9, 5, 0, 6, 5, 0, 9, 5, 0, ROT};
-const int8_t k_rotation[] = {1, 8, 2, 7, 3, 8, 4};
+// 13 slots at ~65 answers/s (~200 ms per pass): MAP 6 (~30 Hz, boost for the
+// cockpit), timing 3 (~15 Hz), gear / selector / torque / rotation 1 each (~5 Hz).
+// Rotation: each knock cylinder twice per 9 (~1.1 Hz), ambient once (~0.6 Hz).
+const int8_t k_sequence[] = {5, 0, 5, 9, 5, 0, 5, 8, 5, 0, 5, 6, ROT};
+const int8_t k_rotation[] = {1, 2, 3, 4, 1, 2, 3, 4, 7};
 #else
 // Tap supplies the rest: timing every other request, each knock cylinder every 8th.
 const int8_t k_sequence[] = {0, 1, 0, 2, 0, 3, 0, 4};

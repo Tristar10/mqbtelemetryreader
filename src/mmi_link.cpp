@@ -11,19 +11,17 @@
 
 // Virtual cockpit sender, ported from OpenHaldex-S3 mmi_link.cpp (docs/MMI_LINK.md).
 // Same transport: join the MMI hotspot as STA, find the head unit's receiver
-// in UDP 49153-49162 by probing, then stream TTG1 at 50 Hz.
+// in UDP 49153-49162 by probing, then stream TTG1 at 25 Hz.
 //
 // Differences from OpenHaldex (agreed with the tt-zoom side):
-// - sender key 1 (OpenHaldex is 0). Since 2026-12-04 this board is the only
-//   source of the engine channels; OpenHaldex no longer sends them.
-// - only engine channels, and only ones that are fresh; a stale channel is
-//   left out. Three tiers per datagram (one every 20 ms):
-//     fast  rpm, pedal, boost             every datagram (50 Hz), < 500 ms old
-//     mid   gear, selector, torque,       every 2nd (25 Hz), polled values keep
-//           timing, knock                 the longer VALUE_FRESH_MS window
-//     slow  temperatures, oil pressure    every 25th (2 Hz)
-//   Each send uses the newest value: rpm/pedal arrive from OpenHaldex at ~25 Hz,
-//   boost from OBD polling at ~20 Hz.
+// - sender key 1 (OpenHaldex is 0). Channel ownership (2026-12-04): this board
+//   sends only what it reads over OBD itself -- boost, torque, gear, selector,
+//   timing, knock. rpm, pedal and temperatures go to the head unit straight
+//   from OpenHaldex; oil pressure can't be read on this car and is not sent.
+// - only fresh values; a stale channel is left out. One datagram every 40 ms:
+//     boost (< 500 ms old)                       every datagram (25 Hz)
+//     gear, selector, torque, timing, knock      every 2nd (12.5 Hz)
+//   Boost is polled at ~30 Hz, gear / selector / torque at ~5 Hz.
 // - never sends TTP1/TTR1 and ignores TTC1: Haldex commands stay with OpenHaldex.
 
 namespace {
@@ -32,25 +30,18 @@ constexpr uint16_t kPortFirst = 49153;
 constexpr uint16_t kPortLast = 49162;
 constexpr uint16_t kPortDefault = 49160;
 constexpr uint32_t kKey = 1;
-constexpr uint32_t kStreamIntervalMs = 20;
+constexpr uint32_t kStreamIntervalMs = 40;
 constexpr uint32_t kProbeIntervalMs = 250;
 constexpr uint32_t kLinkTimeoutMs = 3000;
 constexpr uint32_t kSocketRecycleMs = 10000;
 constexpr uint32_t kIdleIntervalMs = 500;
 constexpr uint32_t kFreshMs = VALUE_FRESH_MS;  // polled channels
-constexpr uint32_t kFastFreshMs = 500;          // rpm, pedal, boost
+constexpr uint32_t kFastFreshMs = 500;          // boost
 constexpr uint32_t kMidEvery = 2;
-constexpr uint32_t kSlowEvery = 25;
 
 enum : uint16_t {
-  CH_RPM = 1,
-  CH_PEDAL = 3,
-  CH_COOLANT = 5,
-  CH_OIL = 6,
-  CH_IAT = 7,
   CH_BOOST = 8,          // kPa gauge, signed (vacuum < 0), vs measured ambient (else 100 kPa)
   CH_GEAR = 13,          // GE_Zielgang: 0 P/N, 1-7, 8 R (MO_Istgang is always 0 on the S tronic)
-  CH_OIL_PRESS = 18,     // bar
   CH_ENGINE_TORQUE = 30, // Nm, engine torque (ECU over OBD; ch 4 stays DSG input torque)
   CH_SELECTOR = 31,      // GE_Fahrstufe: 5 P, 6 R, 7 N, 8 D, 9 S (new)
   CH_TIMING = 32,        // deg, ignition timing average (ECU over OBD, 0x2004)
@@ -128,11 +119,7 @@ size_t buildDatagram(uint8_t* buf, uint16_t seq, uint32_t tick) {
   buf[10] = 0;
   uint8_t count = 0;
   size_t len = 12;
-  // fast
-  len = addIfFresh(buf, len, count, CH_RPM, "rpm", nullptr, kFastFreshMs);
-  len = addIfFresh(buf, len, count, CH_PEDAL, "pedal_pct", nullptr, kFastFreshMs);
   len = addIfFresh(buf, len, count, CH_BOOST, "boost_abs_bar", boostKpa, kFastFreshMs);
-  // mid
   if (tick % kMidEvery == 0) {
     len = addIfFresh(buf, len, count, CH_GEAR, "gear");
     len = addIfFresh(buf, len, count, CH_SELECTOR, "ge_selector");
@@ -153,13 +140,6 @@ size_t buildDatagram(uint8_t* buf, uint16_t seq, uint32_t tick) {
     if (any) {
       len = addValue(buf, len, count, CH_KNOCK, worst);
     }
-  }
-  // slow
-  if (tick % kSlowEvery == 0) {
-    len = addIfFresh(buf, len, count, CH_COOLANT, "coolant_c");
-    len = addIfFresh(buf, len, count, CH_OIL, "oil_temp_c");
-    len = addIfFresh(buf, len, count, CH_IAT, "iat_c");
-    len = addIfFresh(buf, len, count, CH_OIL_PRESS, "oil_press_bar");
   }
   buf[11] = count;
   g_last_count = count;
@@ -313,7 +293,7 @@ void mmiLinkTick() {
 
   readIncoming(gateway);
 
-  uint8_t buf[12 + 6 * 16];  // 13 channels today
+  uint8_t buf[12 + 6 * 16];  // 6 channels today
   static uint32_t tick = 0;
   const size_t len = buildDatagram(buf, seq, tick++);
   if (g_udp.beginPacket(gateway, g_port) == 1) {
