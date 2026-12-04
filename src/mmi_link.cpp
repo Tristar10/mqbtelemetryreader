@@ -11,13 +11,19 @@
 
 // Virtual cockpit sender, ported from OpenHaldex-S3 mmi_link.cpp (docs/MMI_LINK.md).
 // Same transport: join the MMI hotspot as STA, find the head unit's receiver
-// in UDP 49153-49162 by probing, then stream TTG1 at 20 Hz.
+// in UDP 49153-49162 by probing, then stream TTG1 at 50 Hz.
 //
 // Differences from OpenHaldex (agreed with the tt-zoom side):
-// - sender key 1 (OpenHaldex is 0); the head unit prefers key 1 for a channel
-//   while key 1 sent it in the last 1.5 s, else falls back to OpenHaldex.
-// - only engine channels, and only ones that are fresh (< kFreshMs); a stale
-//   channel is left out so the head unit falls back to OpenHaldex for it.
+// - sender key 1 (OpenHaldex is 0). Since 2026-12-04 this board is the only
+//   source of the engine channels; OpenHaldex no longer sends them.
+// - only engine channels, and only ones that are fresh; a stale channel is
+//   left out. Three tiers per datagram (one every 20 ms):
+//     fast  rpm, pedal, boost             every datagram (50 Hz), < 500 ms old
+//     mid   gear, selector, torque,       every 2nd (25 Hz), polled values keep
+//           timing, knock                 the longer VALUE_FRESH_MS window
+//     slow  temperatures, oil pressure    every 25th (2 Hz)
+//   Each send uses the newest value: rpm/pedal arrive from OpenHaldex at ~25 Hz,
+//   boost from OBD polling at ~20 Hz.
 // - never sends TTP1/TTR1 and ignores TTC1: Haldex commands stay with OpenHaldex.
 
 namespace {
@@ -26,12 +32,15 @@ constexpr uint16_t kPortFirst = 49153;
 constexpr uint16_t kPortLast = 49162;
 constexpr uint16_t kPortDefault = 49160;
 constexpr uint32_t kKey = 1;
-constexpr uint32_t kStreamIntervalMs = 50;
+constexpr uint32_t kStreamIntervalMs = 20;
 constexpr uint32_t kProbeIntervalMs = 250;
 constexpr uint32_t kLinkTimeoutMs = 3000;
 constexpr uint32_t kSocketRecycleMs = 10000;
 constexpr uint32_t kIdleIntervalMs = 500;
-constexpr uint32_t kFreshMs = VALUE_FRESH_MS;
+constexpr uint32_t kFreshMs = VALUE_FRESH_MS;  // polled channels
+constexpr uint32_t kFastFreshMs = 500;          // rpm, pedal, boost
+constexpr uint32_t kMidEvery = 2;
+constexpr uint32_t kSlowEvery = 25;
 
 enum : uint16_t {
   CH_RPM = 1,
@@ -39,10 +48,10 @@ enum : uint16_t {
   CH_COOLANT = 5,
   CH_OIL = 6,
   CH_IAT = 7,
-  CH_BOOST = 8,          // kPa above atmospheric (abs - 100 kPa, >= 0, as OpenHaldex)
+  CH_BOOST = 8,          // kPa gauge, signed (vacuum < 0), vs measured ambient (else 100 kPa)
   CH_GEAR = 13,          // GE_Zielgang: 0 P/N, 1-7, 8 R (MO_Istgang is always 0 on the S tronic)
   CH_OIL_PRESS = 18,     // bar
-  CH_ENGINE_TORQUE = 30, // Nm, MO_Mom_Ist_Summe (new; ch 4 stays DSG input torque)
+  CH_ENGINE_TORQUE = 30, // Nm, engine torque (ECU over OBD; ch 4 stays DSG input torque)
   CH_SELECTOR = 31,      // GE_Fahrstufe: 5 P, 6 R, 7 N, 8 D, 9 S (new)
   CH_TIMING = 32,        // deg, ignition timing average (ECU over OBD, 0x2004)
   CH_KNOCK = 33,         // deg, worst knock retard of cylinders 1-4 (0x200A-D)
@@ -96,9 +105,9 @@ size_t addValue(uint8_t* buf, size_t len, uint8_t& count, uint16_t id, float val
 }
 
 size_t addIfFresh(uint8_t* buf, size_t len, uint8_t& count, uint16_t id, const char* key,
-                  float (*conv)(float) = nullptr) {
+                  float (*conv)(float) = nullptr, uint32_t fresh_ms = kFreshMs) {
   float v;
-  if (!ptGet(key, v, kFreshMs)) {
+  if (!ptGet(key, v, fresh_ms)) {
     return len;
   }
   return addValue(buf, len, count, id, conv ? conv(v) : v);
@@ -112,42 +121,45 @@ float boostKpa(float abs_bar) {
   return (abs_bar - ref) * 100.0f;
 }
 
-size_t buildDatagram(uint8_t* buf, uint16_t seq) {
+size_t buildDatagram(uint8_t* buf, uint16_t seq, uint32_t tick) {
   memcpy(buf, "TTG1", 4);
   put32(buf + 4, kKey);
   put16(buf + 8, seq);
   buf[10] = 0;
   uint8_t count = 0;
   size_t len = 12;
-#if !OBD_ON_B
-  // OBD build: these come from OpenHaldex (OHT1), which sends them to the head
-  // unit itself (key 0). Re-sending them here only adds a second, older copy.
-  len = addIfFresh(buf, len, count, CH_RPM, "rpm");
-  len = addIfFresh(buf, len, count, CH_PEDAL, "pedal_pct");
-  len = addIfFresh(buf, len, count, CH_COOLANT, "coolant_c");
-  len = addIfFresh(buf, len, count, CH_OIL, "oil_temp_c");
-  len = addIfFresh(buf, len, count, CH_IAT, "iat_c");
-#endif
-  len = addIfFresh(buf, len, count, CH_BOOST, "boost_abs_bar", boostKpa);
-  len = addIfFresh(buf, len, count, CH_GEAR, "gear");
-  len = addIfFresh(buf, len, count, CH_OIL_PRESS, "oil_press_bar");
-  len = addIfFresh(buf, len, count, CH_ENGINE_TORQUE, "torque_nm");
-  len = addIfFresh(buf, len, count, CH_SELECTOR, "ge_selector");
-  float v;
-  if (udsGet("timing_deg", v, 1500)) {
-    len = addValue(buf, len, count, CH_TIMING, v);
-  }
-  const char* knock[4] = {"knock1_deg", "knock2_deg", "knock3_deg", "knock4_deg"};
-  bool any = false;
-  float worst = 0;
-  for (const char* k : knock) {
-    if (udsGet(k, v, 1500)) {
-      worst = any ? fminf(worst, v) : v;
-      any = true;
+  // fast
+  len = addIfFresh(buf, len, count, CH_RPM, "rpm", nullptr, kFastFreshMs);
+  len = addIfFresh(buf, len, count, CH_PEDAL, "pedal_pct", nullptr, kFastFreshMs);
+  len = addIfFresh(buf, len, count, CH_BOOST, "boost_abs_bar", boostKpa, kFastFreshMs);
+  // mid
+  if (tick % kMidEvery == 0) {
+    len = addIfFresh(buf, len, count, CH_GEAR, "gear");
+    len = addIfFresh(buf, len, count, CH_SELECTOR, "ge_selector");
+    len = addIfFresh(buf, len, count, CH_ENGINE_TORQUE, "torque_nm");
+    float v;
+    if (udsGet("timing_deg", v, 1500)) {
+      len = addValue(buf, len, count, CH_TIMING, v);
+    }
+    const char* knock[4] = {"knock1_deg", "knock2_deg", "knock3_deg", "knock4_deg"};
+    bool any = false;
+    float worst = 0;
+    for (const char* k : knock) {
+      if (udsGet(k, v, 1500)) {
+        worst = any ? fminf(worst, v) : v;
+        any = true;
+      }
+    }
+    if (any) {
+      len = addValue(buf, len, count, CH_KNOCK, worst);
     }
   }
-  if (any) {
-    len = addValue(buf, len, count, CH_KNOCK, worst);
+  // slow
+  if (tick % kSlowEvery == 0) {
+    len = addIfFresh(buf, len, count, CH_COOLANT, "coolant_c");
+    len = addIfFresh(buf, len, count, CH_OIL, "oil_temp_c");
+    len = addIfFresh(buf, len, count, CH_IAT, "iat_c");
+    len = addIfFresh(buf, len, count, CH_OIL_PRESS, "oil_press_bar");
   }
   buf[11] = count;
   g_last_count = count;
@@ -302,7 +314,8 @@ void mmiLinkTick() {
   readIncoming(gateway);
 
   uint8_t buf[12 + 6 * 16];  // 13 channels today
-  const size_t len = buildDatagram(buf, seq);
+  static uint32_t tick = 0;
+  const size_t len = buildDatagram(buf, seq, tick++);
   if (g_udp.beginPacket(gateway, g_port) == 1) {
     g_udp.write(buf, len);
     if (g_udp.endPacket() == 1) {
