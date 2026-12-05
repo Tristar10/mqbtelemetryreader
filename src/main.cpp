@@ -215,6 +215,10 @@ void setup() {
   udsPollStart();  // OBD port: TWAI (B) or MCP2515 (A), after the boot-time park
 #endif
 
+  // Arduino's default is modem sleep, re-applied at every STA start. Set the
+  // default before the radio starts so it never turns on (espnow_rx.cpp also
+  // enforces it while joined).
+  WiFi.setSleep(WIFI_PS_NONE);
 #if ENABLE_WEB_AP
   // AP for the test page; STA side carries ESP-NOW and the MMI link.
   WiFi.mode(WIFI_AP_STA);

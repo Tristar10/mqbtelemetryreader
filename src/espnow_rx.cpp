@@ -26,6 +26,7 @@ static bool g_started = false;
 static uint8_t g_channel = 1;
 static uint32_t g_hop_failures = 0;
 static esp_err_t g_ps_result = ESP_FAIL;
+static uint32_t g_ps_reapplied = 0;  // times power save was found back on
 
 static uint16_t get16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t get32(const uint8_t* p) {
@@ -99,12 +100,25 @@ void espnowRxTick() {
   static uint32_t last_hop = 0;
   const uint32_t now = millis();
 
+  // Modem sleep makes the STA wake only at beacons (~100 ms), batching ESP-NOW
+  // RX and MMI acks. Turn it off on join and check every 5 s that it stays off
+  // (Arduino re-applies its default whenever the STA restarts).
   static bool ps_done = false;
+  static uint32_t ps_check_ms = 0;
   if (WiFi.status() == WL_CONNECTED) {
     if (!ps_done) {
       g_ps_result = esp_wifi_set_ps(WIFI_PS_NONE);
       Serial.printf("[espnow] STA joined: power save off -> %s\n", esp_err_to_name(g_ps_result));
       ps_done = true;
+      ps_check_ms = now;
+    } else if (now - ps_check_ms >= 5000) {
+      ps_check_ms = now;
+      wifi_ps_type_t ps;
+      if (esp_wifi_get_ps(&ps) == ESP_OK && ps != WIFI_PS_NONE) {
+        g_ps_result = esp_wifi_set_ps(WIFI_PS_NONE);
+        g_ps_reapplied++;
+        Serial.printf("[espnow] power save was %d, off again -> %s\n", (int)ps, esp_err_to_name(g_ps_result));
+      }
     }
   } else {
     ps_done = false;
@@ -174,6 +188,7 @@ void espnowRxWriteStatusJson(JsonObject out) {
     out["powerSave"] = ps == WIFI_PS_NONE ? "none" : ps == WIFI_PS_MIN_MODEM ? "min_modem" : "max_modem";
   }
   out["psSet"] = esp_err_to_name(g_ps_result);
+  out["psReapplied"] = g_ps_reapplied;
   out["linked"] = last_rx != 0 && (now - last_rx) < k_lost_after_ms;
   out["packets"] = packets;
   out["lost"] = lost;
