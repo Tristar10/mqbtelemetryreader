@@ -19,7 +19,7 @@
 //   timing, knock. rpm, pedal and temperatures go to the head unit straight
 //   from OpenHaldex; oil pressure can't be read on this car and is not sent.
 // - only fresh values; a stale channel is left out. One datagram every 40 ms:
-//     boost (< 500 ms old)                       every datagram (25 Hz)
+//     uptime (ch 60), boost (< 500 ms old)       every datagram (25 Hz)
 //     gear, selector, torque, timing, knock      every 2nd (12.5 Hz)
 //   Boost is polled at ~30 Hz, gear / selector / torque at ~5 Hz.
 // - never sends TTP1/TTR1 and ignores TTC1: Haldex commands stay with OpenHaldex.
@@ -46,6 +46,7 @@ enum : uint16_t {
   CH_SELECTOR = 31,      // GE_Fahrstufe: 5 P, 6 R, 7 N, 8 D, 9 S (new)
   CH_TIMING = 32,        // deg, ignition timing average (ECU over OBD, 0x2004)
   CH_KNOCK = 33,         // deg, worst knock retard of cylinders 1-4 (0x200A-D)
+  CH_UPTIME = 60,        // s, board uptime in every datagram (head unit times delivery on it)
 };
 
 WiFiUDP g_udp;
@@ -119,6 +120,11 @@ size_t buildDatagram(uint8_t* buf, uint16_t seq, uint32_t tick) {
   buf[10] = 0;
   uint8_t count = 0;
   size_t len = 12;
+  // Uptime straight from millis() (value x1000 = ms), no float rounding.
+  put16(buf + len, CH_UPTIME);
+  put32(buf + len + 2, millis());
+  len += 6;
+  count++;
   len = addIfFresh(buf, len, count, CH_BOOST, "boost_abs_bar", boostKpa, kFastFreshMs);
   if (tick % kMidEvery == 0) {
     len = addIfFresh(buf, len, count, CH_GEAR, "gear");
@@ -293,7 +299,7 @@ void mmiLinkTick() {
 
   readIncoming(gateway);
 
-  uint8_t buf[12 + 6 * 16];  // 6 channels today
+  uint8_t buf[12 + 6 * 16];  // 7 channels today
   static uint32_t tick = 0;
   const size_t len = buildDatagram(buf, seq, tick++);
   if (g_udp.beginPacket(gateway, g_port) == 1) {
