@@ -9,7 +9,7 @@ can't reach the chip. Instead:
   3. The ROM shows up as a (possibly renamed) port; esptool flashes it and
      resets the board back into the app.
 
-The car's Haldex board (serial ending A01) is refused unless --allow-haldex.
+The car's Haldex board (USB serial E8:F6:0A:8D:C7:A0, any port name) is refused unless --allow-haldex.
 
 Usage:
   ~/.platformio/penv/bin/python scripts/flash.py            # build + flash
@@ -33,7 +33,7 @@ PIO = HOME_PIO / "penv" / "bin" / "pio"
 PYTHON = HOME_PIO / "penv" / "bin" / "python"
 ESPTOOL = HOME_PIO / "packages" / "tool-esptoolpy" / "esptool"
 ESPRESSIF_VID = 0x303A
-PROTECTED_SERIAL_SUFFIXES = ("A01",)  # car Haldex board, never flash this firmware on it
+PROTECTED_BOARDS = ("E8F60A8DC7A0",)  # car Haldex board (USB serial without colons), never flash this firmware on it
 MAGIC = b"\nMTR-BOOTLOADER\n"
 
 # Flash layout from default_16MB.csv via the PlatformIO build.
@@ -55,10 +55,15 @@ def esp_ports() -> list:
     return [p for p in list_ports.comports() if p.vid == ESPRESSIF_VID]
 
 
+def board_id(port) -> str:
+    """USB serial number without colons: the same board in app and download mode."""
+    return (port.serial_number or "").replace(":", "").upper()
+
+
 def serial_of(port: str) -> str:
     for p in list_ports.comports():
         if p.device == port:
-            return p.serial_number or ""
+            return board_id(p)
     return ""
 
 
@@ -68,21 +73,16 @@ def pick_port(requested: str | None, allow_haldex: bool) -> str:
     else:
         ports = esp_ports()
         if not allow_haldex:
-            ports = [p for p in ports if not (p.serial_number or "").endswith(PROTECTED_SERIAL_SUFFIXES)]
+            ports = [p for p in ports if board_id(p) not in PROTECTED_BOARDS]
         if not ports:
             names = ", ".join(p.device for p in esp_ports()) or "none"
             sys.exit(f"No PT board found (ESP32 ports: {names}). Plug it in or pass --port.")
         if len(ports) > 1:
             sys.exit("More than one board: " + ", ".join(p.device for p in ports) + ". Pass --port.")
         port = ports[0].device
-    if not allow_haldex and (port.endswith(PROTECTED_SERIAL_SUFFIXES) or serial_of(port).endswith(PROTECTED_SERIAL_SUFFIXES)):
+    if not allow_haldex and serial_of(port) in PROTECTED_BOARDS:
         sys.exit(f"{port} is the car's Haldex board. Refusing (use --allow-haldex if you really mean it).")
     return port
-
-
-def board_id(port) -> str:
-    """USB serial number without colons: the same board in app and download mode."""
-    return (port.serial_number or "").replace(":", "").upper()
 
 
 def wait_for(port: str, timeout: float) -> bool:
