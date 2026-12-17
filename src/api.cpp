@@ -126,6 +126,24 @@ void apiDispatch(const String& method, const String& path, const String& query, 
     finish(doc, out);
     return;
   }
+  if (method == "POST" && path == "/api/haldex/bluetooth") {
+    JsonDocument in;
+    if (deserializeJson(in, body) || !in["seconds"].is<uint8_t>()) {
+      doc["error"] = "body must be JSON {seconds: 0-255}";
+      finish(doc, out, 400);
+      return;
+    }
+    const uint8_t id = espnowRequestBluetooth(in["seconds"].as<uint8_t>());
+    if (id == 0) {
+      doc["error"] = "OpenHaldex not heard";
+      finish(doc, out, 503);
+      return;
+    }
+    doc["ok"] = true;
+    doc["id"] = id;
+    finish(doc, out);
+    return;
+  }
   if (path == "/api/wifi") {
     if (method == "POST") {
       JsonDocument in;

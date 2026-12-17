@@ -10,6 +10,7 @@
 #include "mmi_link.h"
 #include "config.h"
 #include "pt_listen.h"
+#include "relay_proto.h"
 #include "uds_poll.h"
 
 #include "freertos/FreeRTOS.h"
@@ -283,6 +284,8 @@ void buildDecoded(uint8_t out[6][8]) {
 
 NimBLECharacteristic* g_engine_live = nullptr;
 volatile int g_engine_subscribers = 0;
+uint16_t g_engine_conns[kMaxSubscribers] = {BLE_HS_CONN_HANDLE_NONE, BLE_HS_CONN_HANDLE_NONE,
+                                            BLE_HS_CONN_HANDLE_NONE, BLE_HS_CONN_HANDLE_NONE};
 uint32_t g_engine_notified = 0;
 
 void putLe16(uint8_t* p, uint16_t v) {
@@ -290,7 +293,7 @@ void putLe16(uint8_t* p, uint16_t v) {
   p[1] = (uint8_t)(v >> 8);
 }
 
-// App engine live status, 4f480104, 24 bytes, little-endian (like OpenHaldex's
+// App engine live status, 4f480104, 64 bytes, little-endian (like OpenHaldex's
 // 4f480004). Missing/stale values: u8 0xFF, u16 0xFFFF, s16 0x7FFF.
 //  0  layout version (1)
 //  1  flags: 0 powertrain fresh, 1 OpenHaldex ESP-NOW link, 2 cockpit (MMI) link,
@@ -306,11 +309,13 @@ void putLe16(uint8_t* p, uint16_t v) {
 //  22-23 board uptime s, u16
 //  24    selector GE_Fahrstufe: 5 P, 6 R, 7 N, 8 D, 9 S (added in 0.1.5, still layout 1)
 //  25-26 ignition timing 0.01 deg s16 (0x7FFF none)   27-30 knock cyl 1-4, 0.1 deg s8 (0x7F none) (0.1.6)
-void buildEngineLive(uint8_t p[31]) {
+//  31    age of the OpenHaldex block, 20 ms steps (254 = 5.08 s or more, 255 = none since boot) (0.1.32)
+//  32-63 OpenHaldex block: its live status v1 + Bluetooth state (OpenHaldex-S3 docs/HALDEX_RELAY.md)
+void buildEngineLive(uint8_t p[relay::kLiveSize]) {
   static uint32_t last_ms = 0;
   static uint32_t last_frames = 0;
   static uint16_t fps = 0;
-  memset(p, 0, 31);
+  memset(p, 0, relay::kLiveSize);
   p[0] = 1;
   float v;
   uint8_t flags = 0;
@@ -361,48 +366,34 @@ void buildEngineLive(uint8_t p[31]) {
   const uint32_t age = ptAgeMs("rpm");
   putLe16(p + 20, (uint16_t)min(age, (uint32_t)65534));
   putLe16(p + 22, (uint16_t)min(now / 1000, (uint32_t)65535));
+  uint8_t block[relay::kBlockSize];
+  uint32_t block_age = 0;
+  const bool have_block = espnowRelayBlock(block, block_age);
+  relay::putLiveRelay(p, have_block, block_age, block);
 }
 
-class EngineLiveCallbacks final : public NimBLECharacteristicCallbacks {
-  void onSubscribe(NimBLECharacteristic* c, NimBLEConnInfo& info, uint16_t sub_value) override {
-    (void)c;
-    (void)info;
-    // NimBLE calls this once per change per connection.
-    g_engine_subscribers += sub_value ? 1 : -1;
-    if (g_engine_subscribers < 0) {
-      g_engine_subscribers = 0;
-    }
-  }
-  void onRead(NimBLECharacteristic* c, NimBLEConnInfo& info) override {
-    (void)info;
-    uint8_t p[31];
-    buildEngineLive(p);
-    c->setValue(p, sizeof(p));
-  }
-};
-EngineLiveCallbacks g_engine_cb;
-
-uint8_t setSubscriber(uint16_t conn, bool subscribed) {
+// Adds or removes a connection in a subscriber list; returns how many are left.
+uint8_t setSubscriber(uint16_t (&list)[kMaxSubscribers], uint16_t conn, bool subscribed) {
   uint8_t count = 0;
   portENTER_CRITICAL(&g_sub_lock);
   int slot = -1;
   for (uint8_t i = 0; i < kMaxSubscribers; i++) {
-    if (g_subscribers[i] == conn) {
+    if (list[i] == conn) {
       slot = i;
     }
   }
   if (subscribed && slot < 0) {
     for (uint8_t i = 0; i < kMaxSubscribers; i++) {
-      if (g_subscribers[i] == BLE_HS_CONN_HANDLE_NONE) {
-        g_subscribers[i] = conn;
+      if (list[i] == BLE_HS_CONN_HANDLE_NONE) {
+        list[i] = conn;
         break;
       }
     }
   } else if (!subscribed && slot >= 0) {
-    g_subscribers[slot] = BLE_HS_CONN_HANDLE_NONE;
+    list[slot] = BLE_HS_CONN_HANDLE_NONE;
   }
   for (uint8_t i = 0; i < kMaxSubscribers; i++) {
-    if (g_subscribers[i] != BLE_HS_CONN_HANDLE_NONE) {
+    if (list[i] != BLE_HS_CONN_HANDLE_NONE) {
       count++;
     }
   }
@@ -410,9 +401,23 @@ uint8_t setSubscriber(uint16_t conn, bool subscribed) {
   return count;
 }
 
+class EngineLiveCallbacks final : public NimBLECharacteristicCallbacks {
+  void onSubscribe(NimBLECharacteristic* c, NimBLEConnInfo& info, uint16_t sub_value) override {
+    (void)c;
+    g_engine_subscribers = setSubscriber(g_engine_conns, info.getConnHandle(), sub_value != 0);
+  }
+  void onRead(NimBLECharacteristic* c, NimBLEConnInfo& info) override {
+    (void)info;
+    uint8_t p[relay::kLiveSize];
+    buildEngineLive(p);
+    c->setValue(p, sizeof(p));
+  }
+};
+EngineLiveCallbacks g_engine_cb;
+
 void subscriberChanged(uint16_t conn, bool subscribed) {
   const bool was = g_subscribed;
-  g_subscribed = setSubscriber(conn, subscribed) > 0;
+  g_subscribed = setSubscriber(g_subscribers, conn, subscribed) > 0;
   if (g_subscribed != was) {
     resetFilters();
     Serial.printf("[racechrono] client %s\n", g_subscribed ? "subscribed" : "gone");
@@ -426,12 +431,12 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
     NimBLEDevice::startAdvertising();  // allow a second central (the app)
   }
   void onDisconnect(NimBLEServer* server, NimBLEConnInfo& info, int reason) override {
+    (void)server;
     (void)reason;
     subscriberChanged(info.getConnHandle(), false);
     bleApiOnDisconnect(info.getConnHandle());
-    if (server->getConnectedCount() == 0) {
-      g_engine_subscribers = 0;
-    }
+    // NimBLE may not report the unsubscribe when a link drops.
+    g_engine_subscribers = setSubscriber(g_engine_conns, info.getConnHandle(), false);
     NimBLEDevice::startAdvertising();
   }
 };
@@ -478,7 +483,7 @@ void telemetryTask(void*) {
     const uint32_t now = millis();
     if (g_engine_live && g_engine_subscribers > 0 && (now - last_engine) >= kEngineLiveIntervalMs) {
       last_engine = now;
-      uint8_t live[31];
+      uint8_t live[relay::kLiveSize];
       buildEngineLive(live);
       if (g_engine_live->notify(live, sizeof(live))) {
         g_engine_notified++;
@@ -627,6 +632,9 @@ void rcBleOnCanFrame(const twai_message_t& frame) {
   }
   queuePacket(frame.identifier, frame.data, frame.data_length_code);
 }
+
+bool rcBleAppSubscribed() { return g_engine_subscribers > 0; }
+bool rcBleRaceChronoSubscribed() { return g_subscribed; }
 
 void rcBleWriteStatusJson(JsonObject out) {
   out["name"] = kDeviceName;

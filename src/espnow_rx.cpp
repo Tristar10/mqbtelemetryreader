@@ -2,8 +2,11 @@
 
 #include <WiFi.h>
 #include <esp_now.h>
+#include <esp_random.h>
 #include <esp_wifi.h>
 #include <string.h>
+
+#include "relay_proto.h"
 
 static const uint32_t k_first_pid = 0xFFFF0001UL;
 static const uint8_t k_pid_count = 4;
@@ -28,6 +31,25 @@ static uint32_t g_hop_failures = 0;
 static esp_err_t g_ps_result = ESP_FAIL;
 static uint32_t g_ps_reapplied = 0;  // times power save was found back on
 
+// OpenHaldex app-status block (OHT1 PIDs 0xFFFF0081-0084), for the app only.
+static uint8_t g_block[relay::kBlockSize];
+static uint32_t g_block_ms = 0;
+static bool g_have_block = false;
+
+// OHC1 request in flight: set by the API task, sent and finished in loop().
+static const uint32_t k_wake_repeat_ms = 250;
+static const uint32_t k_wake_give_up_ms = 3000;
+static bool g_wake_active = false;
+static bool g_wake_sent = false;
+static uint8_t g_wake_id = 0;
+static uint8_t g_wake_seconds = 0;
+static uint32_t g_wake_start_ms = 0;
+static uint32_t g_wake_sent_ms = 0;
+static uint32_t g_wake_requests = 0;
+static uint32_t g_wake_acked = 0;
+static uint32_t g_wake_last_ms = 0;
+static uint32_t g_wake_send_errors = 0;
+
 static uint16_t get16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t get32(const uint8_t* p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -44,6 +66,8 @@ static void onReceive(const esp_now_recv_info_t* info, const uint8_t* data, int 
     portEXIT_CRITICAL_ISR(&g_lock);
     return;
   }
+  uint8_t block[relay::kBlockSize];
+  const bool has_block = relay::extractBlock(data, len, block);
   const uint32_t now = millis();
   const uint16_t seq = get16(&data[6]);
 
@@ -74,6 +98,11 @@ static void onReceive(const esp_now_recv_info_t* info, const uint8_t* data, int 
       g_payload_ms[pid - k_first_pid] = now;
     }
   }
+  if (has_block) {
+    memcpy(g_block, block, sizeof(g_block));
+    g_block_ms = now;
+    g_have_block = true;
+  }
   portEXIT_CRITICAL_ISR(&g_lock);
 }
 
@@ -93,10 +122,108 @@ void espnowRxStart() {
   Serial.printf("[espnow] listening for OHT1, channel %u\n", g_channel);
 }
 
+// Unicast: the radio acknowledges and repeats it, unlike a broadcast.
+static esp_err_t sendToOpenHaldex(const uint8_t mac[6], const uint8_t* data, size_t len) {
+  static uint8_t peer_mac[6];
+  static bool have_peer = false;
+  if (!have_peer || memcmp(peer_mac, mac, 6) != 0) {
+    if (have_peer) {
+      esp_now_del_peer(peer_mac);
+      have_peer = false;
+    }
+    esp_now_peer_info_t peer = {};
+    memcpy(peer.peer_addr, mac, 6);
+    peer.channel = 0;  // whatever channel the radio is on
+    peer.ifidx = WIFI_IF_STA;
+    peer.encrypt = false;
+    const esp_err_t err = esp_now_add_peer(&peer);
+    if (err != ESP_OK && err != ESP_ERR_ESPNOW_EXIST) {
+      return err;
+    }
+    memcpy(peer_mac, mac, 6);
+    have_peer = true;
+  }
+  return esp_now_send(mac, data, len);
+}
+
+static void wakeTick() {
+  const uint32_t now = millis();
+  bool send = false, acked = false, gave_up = false;
+  uint8_t id, seconds, mac[6];
+  uint32_t took = 0;
+  portENTER_CRITICAL(&g_lock);
+  id = g_wake_id;
+  seconds = g_wake_seconds;
+  if (g_wake_active) {
+    if (g_have_block && g_block[relay::kBlockAckId] == id) {
+      g_wake_active = false;
+      g_wake_acked++;
+      took = g_wake_last_ms = g_block_ms - g_wake_start_ms;
+      acked = true;
+    } else if ((int32_t)(now - g_wake_start_ms) >= (int32_t)k_wake_give_up_ms) {
+      g_wake_active = false;
+      gave_up = true;
+    } else if (!g_wake_sent || now - g_wake_sent_ms >= k_wake_repeat_ms) {
+      g_wake_sent = true;
+      g_wake_sent_ms = now;
+      memcpy(mac, g_sender_mac, 6);
+      send = true;
+    }
+  }
+  portEXIT_CRITICAL(&g_lock);
+  if (send) {
+    uint8_t pkt[relay::kOhc1Size];
+    relay::buildOhc1(pkt, id, seconds);
+    const esp_err_t err = sendToOpenHaldex(mac, pkt, sizeof(pkt));
+    if (err != ESP_OK) {
+      g_wake_send_errors++;
+      Serial.printf("[espnow] OHC1 %u send: %s\n", id, esp_err_to_name(err));
+    }
+  } else if (acked) {
+    Serial.printf("[espnow] OHC1 %u (%u s) accepted after %lu ms\n", id, seconds, (unsigned long)took);
+  } else if (gave_up) {
+    Serial.printf("[espnow] OHC1 %u (%u s) not accepted, gave up\n", id, seconds);
+  }
+}
+
+uint8_t espnowRequestBluetooth(uint8_t seconds) {
+  if (!g_started) {
+    return 0;
+  }
+  uint8_t id = 0;
+  const uint8_t random_start = (uint8_t)esp_random();
+  portENTER_CRITICAL(&g_lock);
+  const uint32_t now = millis();
+  if (g_last_rx_ms != 0 && now - g_last_rx_ms < k_lost_after_ms) {
+    const uint8_t last = g_wake_requests == 0 ? random_start : g_wake_id;
+    id = relay::nextRequestId(last, g_have_block ? g_block[relay::kBlockAckId] : 0);
+    g_wake_id = id;
+    g_wake_seconds = seconds;
+    g_wake_start_ms = now;
+    g_wake_sent = false;
+    g_wake_active = true;  // replaces an unfinished request: the newest one counts
+    g_wake_requests++;
+  }
+  portEXIT_CRITICAL(&g_lock);
+  return id;
+}
+
+bool espnowRelayBlock(uint8_t out[32], uint32_t& ageMs) {
+  portENTER_CRITICAL(&g_lock);
+  const bool have = g_have_block;
+  if (have) {
+    memcpy(out, g_block, sizeof(g_block));
+    ageMs = millis() - g_block_ms;
+  }
+  portEXIT_CRITICAL(&g_lock);
+  return have;
+}
+
 void espnowRxTick() {
   if (!g_started) {
     return;
   }
+  wakeTick();
   static uint32_t last_hop = 0;
   const uint32_t now = millis();
 
@@ -195,6 +322,15 @@ void espnowRxWriteStatusJson(JsonObject out) {
   out["bad"] = bad;
   out["maxGapMs"] = max_gap;
   out["hopFailures"] = g_hop_failures;
+  uint8_t block[relay::kBlockSize];
+  uint32_t block_age;
+  if (espnowRelayBlock(block, block_age)) {
+    out["relayAgeMs"] = block_age;
+  }
+  out["wakeRequests"] = g_wake_requests;
+  out["wakeAcked"] = g_wake_acked;
+  out["wakeLastMs"] = g_wake_last_ms;
+  out["wakeSendErrors"] = g_wake_send_errors;
   if (last_rx != 0) {
     out["lastAgeMs"] = now - last_rx;
     out["senderUptimeMs"] = sender_up;

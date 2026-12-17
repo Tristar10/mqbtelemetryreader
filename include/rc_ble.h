@@ -16,4 +16,8 @@ void rcBleInit();
 // Raw powertrain frame, for RaceChrono channels that use the real CAN ID.
 void rcBleOnCanFrame(const twai_message_t& frame);
 
+// Who is receiving live data over Bluetooth right now.
+bool rcBleAppSubscribed();
+bool rcBleRaceChronoSubscribed();
+
 void rcBleWriteStatusJson(JsonObject out);

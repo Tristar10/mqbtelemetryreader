@@ -53,7 +53,16 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
     `API POST /api/wifi {"ssid":"..","pass":"..","target":""}`); reply line
     `API-RESP <code> <json>`. `CSV OFF` / `CSV ON` pause the 10 Hz value lines.
   - Endpoints: `GET /api/status`, `GET /api/live`, `POST /api/sniff?s=N`,
-    `GET|POST /api/wifi`.
+    `GET|POST /api/wifi`, `GET /api/uds`,
+    `POST /api/haldex/bluetooth {"seconds":20}` (below).
+- **OpenHaldex relay** (v0.1.32, layouts in OpenHaldex-S3 `docs/HALDEX_RELAY.md`):
+  the phone connects to this board only. OpenHaldex's live status arrives as a
+  32-byte block over ESP-NOW and goes out in the app live characteristic.
+  `POST /api/haldex/bluetooth` (0-255 s, 0 = off now) sends OHC1 to OpenHaldex
+  every 250 ms until it accepts, 3 s at most; 503 if it wasn't heard for 3 s.
+  Counters under `openhaldex` in `/api/status` (`relayAgeMs` is missing until the
+  first block). `uds.rates` there compares answers/s by who is subscribed over
+  Bluetooth. Byte layouts: `include/relay_proto.h`, host test in `test/host/`.
 - **Virtual cockpit (MMI)** sender (`src/mmi_link.cpp`): joins the MMI hotspot
   (set SSID/password with `POST /api/wifi` from the app or USB serial), finds the head
   unit in UDP 49153-49162 and streams TTG1 at 20 Hz as **sender key 1**, same
@@ -64,7 +73,7 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
   OpenHaldex. Needs the tt-zoom key-1 receiver on the head unit. `mmi` in
   `/api/status`.
 - **OpenHaldex app engine service** `4f480101-0000-4c44-8000-4f70656e4844`
-  (advertised), characteristic `4f480104-...` READ + NOTIFY at 10 Hz, 24 bytes
+  (advertised), characteristic `4f480104-...` READ + NOTIFY at 10 Hz, 64 bytes
   little-endian; missing values u8 0xFF / u16 0xFFFF / s16 0x7FFF:
 
   | Bytes | Value |
@@ -83,6 +92,10 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
   | 20-21 | rpm frame age ms u16 |
   | 22-23 | board uptime s u16 |
   | 24 | selector GE_Fahrstufe: 5 P, 6 R, 7 N, 8 D, 9 S (0.1.5+) |
+  | 25-26 | ignition timing 0.01 deg s16 (0.1.6+) |
+  | 27-30 | knock retard cylinders 1-4, 0.1 deg s8, 0x7F missing (0.1.6+) |
+  | 31 | age of the OpenHaldex block in 20 ms steps, 254 = 5.08 s or more, 255 none since boot (0.1.32+) |
+  | 32-63 | OpenHaldex block (0.1.32+) |
 
   The app side lives in OpenHaldex-S3 `ios/`.
 

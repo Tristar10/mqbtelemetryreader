@@ -11,6 +11,7 @@
 
 #include "config.h"
 #include "pt_listen.h"
+#include "rc_ble.h"
 
 #if OBD_ON_B
 #include <driver/twai.h>
@@ -113,6 +114,15 @@ uint32_t g_last_answer_ms = 0;
 uint8_t g_last_nrc = 0;
 uint32_t g_fails_in_row = 0;
 uint32_t g_foreign = 0;  // answers to someone else's requests
+// Polling speed by Bluetooth load (index: bit 0 app, bit 1 RaceChrono
+// subscribed), to check that Bluetooth doesn't slow the polling. Only time
+// spent polling an answering ECU counts.
+struct RateBucket {
+  uint32_t ms;
+  uint32_t answers;
+  uint32_t misses;
+};
+RateBucket g_rates[4] = {};
 // Target of the request in flight (set under g_bus_lock): engine or gearbox.
 uint32_t g_tx_id = ECU_REQUEST_ID;
 uint32_t g_rx_id = ECU_RESPONSE_ID;
@@ -485,6 +495,9 @@ void pollTask(void*) {
       vTaskDelay(pdMS_TO_TICKS(500));
       continue;
     }
+    const uint32_t round_ms = millis();
+    const uint8_t load = (rcBleAppSubscribed() ? 1 : 0) | (rcBleRaceChronoSubscribed() ? 2 : 0);
+    bool answered = false;
     const int idx = nextIndex(step, rot);
     const PollDid& p = k_dids[idx];
     const uint8_t req[3] = {0x22, (uint8_t)(p.did >> 8), (uint8_t)p.did};
@@ -494,6 +507,7 @@ void pollTask(void*) {
     const size_t n = udsRequest(req, 3, resp, sizeof(resp), 100);
     xSemaphoreGive(g_bus_lock);
     if (n >= (size_t)(3 + p.len) && resp[0] == 0x62 && resp[1] == req[1] && resp[2] == req[2]) {
+      answered = true;
       float value = decodeDid(p, resp + 3);
       if (idx == 8) {
         static const float k_fahrstufe[10] = {5, 6, 7, 8, 0, 9, 14, 0, 0, 0};
@@ -527,6 +541,10 @@ void pollTask(void*) {
       g_fails_in_row++;
       vTaskDelay(pdMS_TO_TICKS(g_fails_in_row > 60 ? 5000 : g_fails_in_row > 5 ? 1000 : 20));
     }
+    if (g_fails_in_row <= 5) {
+      g_rates[load].ms += millis() - round_ms;
+      (answered ? g_rates[load].answers : g_rates[load].misses)++;
+    }
   }
 }
 
@@ -548,7 +566,8 @@ void udsPollStart() {
 #endif
   Serial.printf("[uds] %s %s, polling %s\n", OBD_ON_B ? "TWAI (B)" : "MCP2515 (A)", g_mcp_ok ? "ready" : "FAILED",
                 g_enabled ? "on" : "off");
-  xTaskCreatePinnedToCore(pollTask, "udsPoll", 4096, nullptr, 2, nullptr, 1);
+  // Above rcBle (2), so Bluetooth notifications never delay a request.
+  xTaskCreatePinnedToCore(pollTask, "udsPoll", 4096, nullptr, 3, nullptr, 1);
 #endif
 }
 
@@ -629,6 +648,14 @@ void udsWriteStatusJson(JsonObject out) {
   out["lastNrc"] = g_last_nrc;
   out["txFail"] = g_tx_fail;
   out["rttMs"] = g_last_rtt;
+  static const char* const k_rate_names[4] = {"noApp", "app", "raceChrono", "appAndRaceChrono"};
+  for (int i = 0; i < 4; i++) {
+    const RateBucket b = g_rates[i];
+    JsonObject r = out["rates"][k_rate_names[i]].to<JsonObject>();
+    r["seconds"] = b.ms / 1000;
+    r["answersPerS"] = b.ms ? roundf(b.answers * 10000.0f / b.ms) / 10.0f : 0.0f;
+    r["misses"] = b.misses;
+  }
   out["lastAnswerAgeMs"] = g_last_answer_ms ? millis() - g_last_answer_ms : 0;
 #if OBD_ON_B
   out["standby"] = g_standby;
