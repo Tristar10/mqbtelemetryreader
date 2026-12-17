@@ -80,6 +80,11 @@ void IRAM_ATTR walk(const void* frame, uint32_t* out) {
 }
 
 void IRAM_ATTR onPanic(arduino_panic_info_t* info, void*) {
+  static bool s_entered = false;  // the core dump can freeze and re-enter: keep the first fault
+  if (s_entered) {
+    return;
+  }
+  s_entered = true;
   g_rtc.magic = 0;
   for (uint8_t c = 0; c < 2; c++) {
     for (uint8_t i = 0; i < kDepth; i++) {

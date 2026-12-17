@@ -565,8 +565,10 @@ bool startBle() {
     return false;
   }
   NimBLEDevice::setMTU(517);
-  NimBLEDevice::setDefaultPhy(BLE_GAP_LE_PHY_2M_MASK | BLE_GAP_LE_PHY_1M_MASK,
-                              BLE_GAP_LE_PHY_2M_MASK | BLE_GAP_LE_PHY_1M_MASK);
+  // 1M PHY only (v0.1.36). With 2M allowed, the iPhone switched each link to 2M
+  // and the BLE controller task froze CPU0 (interrupt watchdog) about 0.6 s later,
+  // a few app opens in a row (2026-12-17). 1M is ample for this traffic.
+  NimBLEDevice::setDefaultPhy(BLE_GAP_LE_PHY_1M_MASK, BLE_GAP_LE_PHY_1M_MASK);
 
   NimBLEServer* server = NimBLEDevice::createServer();
   if (!server) {
