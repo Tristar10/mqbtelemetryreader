@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <esp_heap_caps.h>
 
+#include "crash_trace.h"
 #include "config.h"
 #include "espnow_rx.h"
 #include "mmi_link.h"
@@ -73,6 +74,11 @@ void apiDispatch(const String& method, const String& path, const String& query, 
     return;
   }
 #if !ENABLE_OBD_POLLING
+  if (method == "GET" && path == "/api/crash") {
+    crashTraceWriteJson(doc.to<JsonObject>());
+    finish(doc, out);
+    return;
+  }
   if (method == "GET" && path == "/api/live") {
     JsonObject root = doc.to<JsonObject>();
     ptWriteLiveJson(root);

@@ -8,6 +8,7 @@
 #include <esp32-hal-tinyusb.h>
 #endif
 
+#include "crash_trace.h"
 #include "config.h"
 #include "espnow_rx.h"
 #include "obd_can.h"
@@ -188,6 +189,7 @@ static void handleSniff() {
 }
 
 void setup() {
+  crashTraceInit();
   // Large allocations to PSRAM, keep internal RAM for Wi-Fi/BLE controllers.
   heap_caps_malloc_extmem_enable(256);
 #if !ENABLE_OBD_POLLING
