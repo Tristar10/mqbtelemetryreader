@@ -1,10 +1,12 @@
 #include "power.h"
 
+#include <Preferences.h>
 #include <USB.h>
 #include <WiFi.h>
 #include <driver/rtc_io.h>
 #include <driver/twai.h>
 #include <esp_sleep.h>
+#include <esp_system.h>
 #include "tusb.h"
 
 #include "config.h"
@@ -47,8 +49,56 @@ static const char* wakeName() {
   }
 }
 
+static esp_reset_reason_t g_reset = ESP_RST_UNKNOWN;
+static uint32_t g_fault_resets = 0;  // brownouts, crashes and watchdogs since v0.1.33, kept in flash
+static uint8_t g_last_fault = 0;
+
+static const char* resetName(esp_reset_reason_t r) {
+  switch (r) {
+  case ESP_RST_POWERON: return "power_on";
+  case ESP_RST_EXT: return "reset_pin";
+  case ESP_RST_SW: return "software";
+  case ESP_RST_PANIC: return "crash";
+  case ESP_RST_INT_WDT: return "interrupt_watchdog";
+  case ESP_RST_TASK_WDT: return "task_watchdog";
+  case ESP_RST_WDT: return "other_watchdog";
+  case ESP_RST_DEEPSLEEP: return "deep_sleep";
+  case ESP_RST_BROWNOUT: return "brownout";
+  case ESP_RST_USB: return "usb";
+  case ESP_RST_PWR_GLITCH: return "power_glitch";
+  case ESP_RST_CPU_LOCKUP: return "cpu_lockup";
+  default: return "unknown";
+  }
+}
+
+// Writes flash only after a fault, so normal starts and wakes cost nothing.
+static void recordReset() {
+  g_reset = esp_reset_reason();
+  const bool fault = g_reset == ESP_RST_PANIC || g_reset == ESP_RST_INT_WDT || g_reset == ESP_RST_TASK_WDT ||
+                     g_reset == ESP_RST_WDT || g_reset == ESP_RST_BROWNOUT || g_reset == ESP_RST_PWR_GLITCH ||
+                     g_reset == ESP_RST_CPU_LOCKUP;
+  Preferences p;
+  if (!p.begin("mtrboot", !fault)) {
+    if (fault) {
+      g_fault_resets = 1;
+      g_last_fault = (uint8_t)g_reset;
+    }
+    return;
+  }
+  g_fault_resets = p.getUInt("faults", 0);
+  g_last_fault = p.getUChar("last", 0);
+  if (fault) {
+    g_fault_resets++;
+    g_last_fault = (uint8_t)g_reset;
+    p.putUInt("faults", g_fault_resets);
+    p.putUChar("last", g_last_fault);
+  }
+  p.end();
+}
+
 void powerInit() {
   g_wake = esp_sleep_get_wakeup_cause();
+  recordReset();
   if (g_wake == ESP_SLEEP_WAKEUP_EXT0) {
     rtc_gpio_deinit(k_can_rx_pin);  // hand the pin back to TWAI
   }
@@ -145,6 +195,11 @@ void powerWriteStatusJson(JsonObject out) {
   const uint32_t now = millis();
   out["enabled"] = (bool)SLEEP_ENABLED;
   out["wakeCause"] = wakeName();
+  out["resetReason"] = resetName(g_reset);
+  out["faultResets"] = g_fault_resets;
+  if (g_fault_resets) {
+    out["lastFault"] = resetName((esp_reset_reason_t)g_last_fault);
+  }
   out["sleepCount"] = g_sleep_count;
   out["pinLowAtSleep"] = g_pin_low_at_sleep;
   out["ignitionSource"] = g_source;

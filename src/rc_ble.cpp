@@ -178,8 +178,8 @@ void put16be(uint8_t* p, uint16_t v) {
   p[1] = (uint8_t)v;
 }
 
-// 0xFFFF0001-0004: OpenHaldex's packets as forwarded over ESP-NOW (zeros if
-// none), with the bytes this board decodes itself overwritten whenever its own
+// 0xFFFF0001-0004: OpenHaldex's packets as forwarded over ESP-NOW (OBD mode: not
+// sent while OpenHaldex is silent, since zeros would log as real readings), with the bytes this board decodes itself overwritten whenever its own
 // powertrain value is fresh. Layouts: OpenHaldex-S3 docs/RACECHRONO_BLE.md.
 //
 // 0xFFFF0005 (this board only, big-endian):
@@ -201,7 +201,9 @@ float boostGaugeBar(float abs_bar) {
   return abs_bar - ref;
 }
 
-void buildDecoded(uint8_t out[6][8]) {
+// Returns a bit per packet (bit i = out[i]) that should be sent.
+uint8_t buildDecoded(uint8_t out[6][8]) {
+  uint8_t send = 0x3F;
   const uint32_t pids[4] = {kPidTelemetry, kPidChassis, kPidWheels, kPidEngine};
   bool linked = false;
   for (int i = 0; i < 4; i++) {
@@ -209,6 +211,9 @@ void buildDecoded(uint8_t out[6][8]) {
       linked = true;
     } else {
       memset(out[i], 0, 8);
+#if OBD_ON_B
+      send &= (uint8_t)~(1u << i);  // rpm, speed, pedal and temperatures only come from OpenHaldex
+#endif
     }
   }
   memset(out[4], 0, 8);
@@ -280,6 +285,7 @@ void buildDecoded(uint8_t out[6][8]) {
   }
   out[5][6] = any ? (uint8_t)(int8_t)constrain(lroundf(worst * 10.0f), -127L, 126L) : 0x7F;
   out[5][7] = timing ? 0x01 : 0;
+  return send;
 }
 
 NimBLECharacteristic* g_engine_live = nullptr;
@@ -492,9 +498,11 @@ void telemetryTask(void*) {
     if (g_subscribed && (now - last_decoded) >= kMinNotifyIntervalMs) {
       last_decoded = now;
       uint8_t out[6][8];
-      buildDecoded(out);
+      const uint8_t send = buildDecoded(out);
       for (int i = 0; i < 6; i++) {
-        queuePacket(kDecodedPids[i], out[i], 8);
+        if (send & (1u << i)) {
+          queuePacket(kDecodedPids[i], out[i], 8);
+        }
       }
     }
 

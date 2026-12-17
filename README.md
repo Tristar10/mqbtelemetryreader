@@ -21,7 +21,9 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
     layouts as OpenHaldex `docs/RACECHRONO_BLE.md`, with these bytes replaced by
     this board's powertrain values when fresh: 0001 RPM (2-3) and pedal (4);
     0002 gear (6, GE_Zielgang: 0 P/N, 1-7, 8 R); 0004 coolant/oil/IAT (0-2), boost (4),
-    oil pressure (5). Everything else passes through.
+    oil pressure (5). Everything else passes through. OBD mode: each stops while
+    its OpenHaldex packet is more than 2 s old (0.1.33+), because zeros would be logged as real
+    readings; that includes gear in 0002 and boost in 0004 (use 0005 for boost).
   - PID 0xFFFF0005 (this board only, big-endian): 0-1 engine actual torque Nm
     `bytesToInt(raw,0,2)`; 2-3 OBD mode: boost (gauge) vs measured ambient, signed,
     `bytesToInt(raw,2,2) / 1000.0` bar (tap mode: requested torque Nm); 4-5

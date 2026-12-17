@@ -80,6 +80,11 @@ def pick_port(requested: str | None, allow_haldex: bool) -> str:
     return port
 
 
+def board_id(port) -> str:
+    """USB serial number without colons: the same board in app and download mode."""
+    return (port.serial_number or "").replace(":", "").upper()
+
+
 def wait_for(port: str, timeout: float) -> bool:
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -112,12 +117,16 @@ def send_magic(port: str) -> None:
 def rom_port_after(kick, port: str, allow_haldex: bool) -> str | None:
     """Run a kick and wait for the board to come back in download mode."""
     before = {p.device for p in esp_ports()}
+    # With two boards plugged in, only follow the chosen one.
+    serial = next((board_id(p) for p in esp_ports() if p.device == port), "")
+    if not serial:
+        return None
     kick(port)
     end = time.monotonic() + 8
     gone = False
     while time.monotonic() < end:
         time.sleep(0.3)
-        now = {p.device for p in esp_ports()}
+        now = {p.device for p in esp_ports() if board_id(p) == serial}
         if port not in now:
             gone = True
         new = sorted(now - before)
