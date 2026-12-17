@@ -332,7 +332,25 @@ void mmiLinkTick() {
     was_linked = linked;
   }
   if (!linked) {
-    g_port = just_lost ? g_good_port : nextPort(g_port);
+    // Every other probe goes to the port that last answered (v0.1.37): after an
+    // MMI hotspot blip (engine stop/start) the head unit answers there again at
+    // once, so this resumes within ~0.5 s instead of up to 2.5 s. The rest walk
+    // the range in case its app moved to another port.
+    static uint16_t sweep = kPortFirst;
+    static bool to_good = false;
+    if (just_lost) {
+      to_good = true;
+    }
+    if (to_good) {
+      g_port = g_good_port;
+    } else {
+      sweep = nextPort(sweep);
+      if (sweep == g_good_port) {
+        sweep = nextPort(sweep);
+      }
+      g_port = sweep;
+    }
+    to_good = !to_good;
   }
   const uint32_t interval = linked ? kStreamIntervalMs : kProbeIntervalMs;
   next_due_ms += interval;
