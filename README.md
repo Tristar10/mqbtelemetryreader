@@ -177,8 +177,8 @@ No buttons needed:
 ~/.platformio/penv/bin/python scripts/flash.py
 ```
 
-It builds, picks the ESP32 port (refuses the car's Haldex board, serial ending
-`A01`), opens the port at 1200 baud so the firmware reboots into the ROM
+It builds, picks the ESP32 port (refuses the car's Haldex board, USB serial
+`E8:F6:0A:8D:C7:A0`), opens the port at 1200 baud so the firmware reboots into the ROM
 bootloader (the ROM appears as a different port, e.g. `usbmodem2101`), flashes
 it and resets back into the app. Options: `--skip-build`, `--port`.
 Firmware 0.0.7+ also reboots to the bootloader when it receives the line
