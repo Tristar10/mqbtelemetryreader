@@ -5,6 +5,7 @@
 #include <esp_system.h>
 #include <math.h>
 
+#include "crash_trace.h"
 #include "ble_api.h"
 #include "espnow_rx.h"
 #include "mmi_link.h"
@@ -410,13 +411,16 @@ uint8_t setSubscriber(uint16_t (&list)[kMaxSubscribers], uint16_t conn, bool sub
 class EngineLiveCallbacks final : public NimBLECharacteristicCallbacks {
   void onSubscribe(NimBLECharacteristic* c, NimBLEConnInfo& info, uint16_t sub_value) override {
     (void)c;
+    crashTraceStep(Step::SubscribeEngine, sub_value);
     g_engine_subscribers = setSubscriber(g_engine_conns, info.getConnHandle(), sub_value != 0);
   }
   void onRead(NimBLECharacteristic* c, NimBLEConnInfo& info) override {
     (void)info;
+    crashTraceStep(Step::ReadStart);
     uint8_t p[relay::kLiveSize];
     buildEngineLive(p);
     c->setValue(p, sizeof(p));
+    crashTraceStep(Step::ReadDone);
   }
 };
 EngineLiveCallbacks g_engine_cb;
@@ -432,13 +436,25 @@ void subscriberChanged(uint16_t conn, bool subscribed) {
 
 class ServerCallbacks final : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer* server, NimBLEConnInfo& info) override {
-    server->setDataLen(info.getConnHandle(), 251);
-    server->updateConnParams(info.getConnHandle(), 12, 12, 0, 400);  // 15 ms
+    const uint16_t h = info.getConnHandle();
+    crashTraceStep(Step::Connect, h);
+    server->setDataLen(h, 251);
+    crashTraceStep(Step::DataLenDone, h);
+    server->updateConnParams(h, 12, 12, 0, 400);  // 15 ms
+    crashTraceStep(Step::ConnParamsDone, h);
     NimBLEDevice::startAdvertising();  // allow a second central (the app)
+    crashTraceStep(Step::AdvRestarted, h);
+  }
+  void onMTUChange(uint16_t mtu, NimBLEConnInfo& info) override { crashTraceStep(Step::Mtu, mtu); }
+  void onConnParamsUpdate(NimBLEConnInfo& info) override {
+    crashTraceStep(Step::ConnParamsUpdated, info.getConnInterval());
+  }
+  void onPhyUpdate(NimBLEConnInfo& info, uint8_t tx, uint8_t rx) override {
+    crashTraceStep(Step::PhyUpdated, (uint16_t)(tx << 8 | rx));
   }
   void onDisconnect(NimBLEServer* server, NimBLEConnInfo& info, int reason) override {
     (void)server;
-    (void)reason;
+    crashTraceStep(Step::Disconnect, (uint16_t)reason);
     subscriberChanged(info.getConnHandle(), false);
     bleApiOnDisconnect(info.getConnHandle());
     // NimBLE may not report the unsubscribe when a link drops.
@@ -450,6 +466,7 @@ class ServerCallbacks final : public NimBLEServerCallbacks {
 class CanDataCallbacks final : public NimBLECharacteristicCallbacks {
   void onSubscribe(NimBLECharacteristic* c, NimBLEConnInfo& info, uint16_t sub_value) override {
     (void)c;
+    crashTraceStep(Step::SubscribeCan, sub_value);
     subscriberChanged(info.getConnHandle(), sub_value != 0);
   }
 };
@@ -491,9 +508,11 @@ void telemetryTask(void*) {
       last_engine = now;
       uint8_t live[relay::kLiveSize];
       buildEngineLive(live);
+      crashTraceStep(Step::EngineNotify);
       if (g_engine_live->notify(live, sizeof(live))) {
         g_engine_notified++;
       }
+      crashTraceStep(Step::EngineNotifyDone);
     }
     if (g_subscribed && (now - last_decoded) >= kMinNotifyIntervalMs) {
       last_decoded = now;
@@ -527,7 +546,10 @@ void telemetryTask(void*) {
         continue;
       }
       for (int attempt = 0; attempt < 4; attempt++) {
-        if (g_can_data->notify(value, p.length + 4, conn)) {
+        crashTraceStep(Step::RcNotify);
+        const bool sent = g_can_data->notify(value, p.length + 4, conn);
+        crashTraceStep(Step::RcNotifyDone);
+        if (sent) {
           g_notified++;
           break;
         }

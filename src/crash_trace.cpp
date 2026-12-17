@@ -27,6 +27,31 @@ struct Trace {
 RTC_NOINIT_ATTR Trace g_rtc;
 Trace g_last = {};
 
+constexpr uint32_t kStepMagic = 0x53545031;  // "STP1"
+constexpr uint8_t kSteps = 24;
+struct StepEntry {
+  uint32_t ms;
+  uint16_t arg;
+  uint8_t step;
+  uint8_t count;
+};
+struct Steps {
+  uint32_t magic;
+  uint32_t next;
+  StepEntry e[kSteps];
+};
+RTC_NOINIT_ATTR Steps g_steps;
+Steps g_prev_steps = {};
+portMUX_TYPE g_step_lock = portMUX_INITIALIZER_UNLOCKED;
+
+const char* stepName(uint8_t s) {
+  static const char* const names[] = {"?", "connect", "dataLenDone", "connParamsDone", "advRestarted", "mtu",
+                                      "connParamsUpdated", "phyUpdated", "disconnect", "subscribeEngine",
+                                      "subscribeCan", "readStart", "readDone", "engineNotify", "engineNotifyDone",
+                                      "apiWrite", "rcNotify", "rcNotifyDone"};
+  return s < sizeof(names) / sizeof(names[0]) ? names[s] : "?";
+}
+
 void IRAM_ATTR copyText(char* out, size_t size, const char* in) {
   size_t i = 0;
   for (; in && in[i] && i + 1 < size; i++) {
@@ -100,10 +125,43 @@ void crashTraceInit() {
   }
   terminate(g_last);
   g_rtc.magic = 0;
+  if (g_steps.magic == kStepMagic) {
+    g_prev_steps = g_steps;
+  }
+  memset(&g_steps, 0, sizeof(g_steps));
+  g_steps.magic = kStepMagic;
   set_arduino_panic_handler(onPanic, nullptr);
 }
 
+void crashTraceStep(Step s, uint16_t arg) {
+  const uint32_t now = millis();
+  portENTER_CRITICAL(&g_step_lock);
+  const uint32_t last = (g_steps.next + kSteps - 1) % kSteps;
+  StepEntry& l = g_steps.e[last];
+  if (g_steps.next != 0 && l.step == (uint8_t)s && l.arg == arg) {
+    l.ms = now;
+    if (l.count < 255) {
+      l.count++;
+    }
+  } else {
+    g_steps.e[g_steps.next % kSteps] = {now, arg, (uint8_t)s, 1};
+    g_steps.next++;
+  }
+  portEXIT_CRITICAL(&g_step_lock);
+}
+
 void crashTraceWriteJson(JsonObject out) {
+  // Previous run's last steps (oldest first): ms since its boot, step, arg, repeats.
+  JsonArray steps = out["stepsBeforeReset"].to<JsonArray>();
+  if (g_prev_steps.magic == kStepMagic) {
+    const uint32_t n = g_prev_steps.next < kSteps ? g_prev_steps.next : kSteps;
+    for (uint32_t i = g_prev_steps.next - n; i < g_prev_steps.next; i++) {
+      const StepEntry& e = g_prev_steps.e[i % kSteps];
+      char line[64];
+      snprintf(line, sizeof(line), "%lu %s %u x%u", (unsigned long)e.ms, stepName(e.step), e.arg, e.count);
+      steps.add(line);
+    }
+  }
   out["have"] = g_last.magic == kMagic;
   if (g_last.magic != kMagic) {
     return;

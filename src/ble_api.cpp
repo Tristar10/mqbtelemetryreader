@@ -1,6 +1,7 @@
 #include "ble_api.h"
 
 #include "api.h"
+#include "crash_trace.h"
 #include "nimble/porting/nimble/include/os/os_mbuf.h"
 
 #include "freertos/FreeRTOS.h"
@@ -44,6 +45,7 @@ void dropRx() {
 class RxCallbacks final : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic* c, NimBLEConnInfo& info) override {
     const NimBLEAttValue& v = c->getValue();
+    crashTraceStep(Step::ApiWrite, (uint16_t)v.size());
     if (v.size() == 0) {
       return;
     }
