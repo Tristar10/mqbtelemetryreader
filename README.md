@@ -49,17 +49,19 @@ Pin 16 is powered with the car off; parked sleep (below) keeps the drain low.
 
 `src/uds_poll.cpp` sends UDS ReadDataByIdentifier (0x22) requests to the engine
 ECU (0x7E0 / 0x7E8) and the gearbox (0x7E1 / 0x7E9). One request at a time,
-single-shot (an unanswered frame is dropped, never retried), about 65 answers/s:
+single-shot (an unanswered frame is dropped, never retried). The schedule was
+designed for about 65 answers/s; the car gave 40-46 in December 2026, with
+about 10 % of requests unanswered. Rates below are worked out for 43 answers/s:
 
 | Value | ECU | DID | Scaling | About |
 |---|---|---|---|---|
-| Manifold pressure (absolute) | engine | 39C0 | u16 / 10 kPa | 30 Hz |
-| Ignition timing (average) | engine | 2004 | s16 / 100 deg | 15 Hz |
-| Engine torque | engine | 437C | s16 / 10 Nm | 5 Hz |
-| Gear | gearbox | 3816 | engaged gear + 1, 0 in P/N | 5 Hz |
-| Selector | gearbox | 3809 | 0 P, 1 R, 2 N, 3 D, 5 S, 6 Tip | 5 Hz |
-| Knock retard cylinders 1-4 | engine | 200A-200D | s16 / 100 deg | 1.1 Hz each |
-| Ambient pressure | engine | 13CA | u16 / 120.6 kPa | 0.6 Hz |
+| Manifold pressure (absolute) | engine | 39C0 | u16 / 10 kPa | 20 Hz |
+| Ignition timing (average) | engine | 2004 | s16 / 100 deg | 10 Hz |
+| Engine torque | engine | 437C | s16 / 10 Nm | 3.3 Hz |
+| Gear | gearbox | 3816 | engaged gear + 1, 0 in P/N | 3.3 Hz |
+| Selector | gearbox | 3809 | 0 P, 1 R, 2 N, 3 D, 5 S, 6 Tip | 3.3 Hz |
+| Knock retard cylinders 1-4 | engine | 200A-200D | s16 / 100 deg | 0.7 Hz each |
+| Ambient pressure | engine | 13CA | u16 / 120.6 kPa | 0.4 Hz |
 
 - Boost = manifold pressure minus measured ambient (falls back to 1 bar);
   negative = vacuum.
@@ -85,7 +87,9 @@ resets). The name must not start with "OpenHaldex", or the app would grab it.
 | 0xFFFF0006 | Ignition, big-endian: 0-1 timing 0.01 deg s16 (0x7FFF none); 2-5 knock retard cylinders 1-4, 0.1 deg s8 (0x7F none); 6 worst knock; 7 bit0 timing fresh |
 
 RaceChrono equations for 0005 and 0006 are in the OpenHaldex app (RaceChrono
-setup page). Each id is sent at the interval RaceChrono asks for, at most 50 Hz.
+setup page). RaceChrono sets the interval for each id, at most 50 Hz. The board
+checks it only about every 20 ms, so the real interval is longer: the 24 Dec
+2026 log shows 16.2 samples/s per id.
 
 ### Virtual Cockpit (`src/mmi_link.cpp`)
 
@@ -197,7 +201,7 @@ No buttons needed:
 It builds, picks this board's port, opens it at 1200 baud so the firmware
 reboots into the ROM bootloader, flashes and resets back into the app.
 Options: `--skip-build`, `--port`. It refuses the car's OpenHaldex board (USB
-serial `E8:F6:0A:8D:C7:A0`) unless given `--allow-haldex`. As a fallback, the
+serial `E8:F6:0A:8D:C7:A0`). As a fallback, the
 line `MTR-BOOTLOADER` on USB serial also reboots into the bootloader. If all
 else fails: hold BOOT, tap RESET, release BOOT, then
 `scripts/flash.py --skip-build`.
