@@ -1,11 +1,30 @@
 # MQB Telemetry Reader
 
-Reads engine data from a VW/Audi MQB car with a Simos18 ECU through the OBD
-port and (eventually) feeds it to RaceChrono alongside OpenHaldex-S3.
+Reads engine and gearbox data from a VW/Audi MQB car through the OBD port and
+sends it, together with OpenHaldex-S3's chassis data, to RaceChrono, the
+OpenHaldex iOS app and the Audi Virtual Cockpit.
 
-Target car: Audi 8S TT, Simos18.10. Hardware: LilyGo T-2CAN (ESP32-S3).
+Target car: Audi 8S TT, Simos18.10, DQ381 S tronic. Hardware: LilyGo T-2CAN (ESP32-S3).
 
-## Status: v0.1.6 - no Wi-Fi AP: app (BLE) and USB serial instead of the web page
+## Current setup (v0.1.31, running in the car)
+
+- **OBD port only** (`OBD_ON_B 1`, in the car since 2026-12-01): OBD pins 6/14
+  on CANHB/CANLB. The ESP32's TWAI polls the engine ECU (0x7E0) and the
+  gearbox (0x7E1) with UDS ReadDataByIdentifier (0x22), about **65 answers/s**
+  (boost ~30 Hz, timing ~15 Hz, gear/torque ~5 Hz). See `src/uds_poll.cpp`.
+- **Virtual Cockpit gauges:** streams the engine channels to the head unit at
+  **25 Hz** over the MMI Wi-Fi hotspot (UDP, protocol in OpenHaldex
+  `docs/MMI_LINK.md`). Head-unit side:
+  [audi-tt-8s-altscreen, `telemetry` branch](https://github.com/Tristar10/audi-tt-8s-altscreen/tree/telemetry).
+- **RaceChrono** (BLE device `TT-Engine`) carries the combined feed: this
+  board's engine values plus OpenHaldex's, received over ESP-NOW.
+- **Parked sleep:** stops polling and sleeps when the car is off, so the
+  gateway can sleep too.
+
+The sections below grew with the project. Where they describe the powertrain
+tap or channel A, that is the older wiring (`OBD_ON_B 0`).
+
+## Board roles
 
 Role (agreed 2026-11-29): this board is the **single RaceChrono device**.
 RaceChrono accepts only one DIY BLE device, and this board doesn't control the
@@ -101,7 +120,10 @@ app and the MMI command link, and forwards its values here over ESP-NOW.
 
   The app side lives in OpenHaldex-S3 `ios/`.
 
-## ECU polling over OBD (v0.1.6, untested in the car)
+## ECU polling over OBD
+
+Originally (v0.1.6) on channel A next to the powertrain tap; since v0.1.8 the
+OBD port is on channel B and this is the only data source (see Current setup).
 
 Ignition timing and knock aren't broadcast, so they're read from the ECU with
 UDS 0x22 through the **OBD port on channel A** (MCP2515), while the powertrain
