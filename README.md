@@ -6,7 +6,7 @@ OpenHaldex iOS app and the Audi Virtual Cockpit.
 
 - Car: Audi 8S TT, Simos18.10 engine ECU, DQ381 S tronic.
 - Board: LilyGo T-2CAN (ESP32-S3, 16 MB flash, 8 MB PSRAM).
-- Version: `include/version.h` (0.1.37 at the time of writing).
+- Version: `include/version.h` (0.1.38 at the time of writing).
 
 ## How it fits together
 
@@ -156,6 +156,24 @@ OpenHaldex to turn its own Bluetooth on (OHC1, resent every 250 ms for up to
 3 s; 503 if OpenHaldex wasn't heard for 3 s). Byte layouts:
 `include/relay_proto.h`, host test in `test/host/`.
 
+### Osmo camera (`src/osmo_wake.cpp`)
+
+The app can put a DJI Osmo Action to sleep but can't wake it: the camera
+listens for a broadcast from a fixed (public) Bluetooth address, which phones
+don't have. This board sends it when the app asks.
+
+- `POST /api/camera/find {"name":"OsmoAction6-XXXX"}`: scans up to 8 s for the
+  camera (blank name: the strongest) and returns its address. The camera must be
+  on and not connected. 409 while RaceChrono or a track session gets live data.
+- `POST /api/camera/wake {"address":"AA:BB:CC:DD:EE:FF"}`: for 3 s our
+  advertising carries "WKP" and the camera's address instead of our own data.
+  Connections stay up. DJI: only within 30 minutes of falling asleep.
+
+It touches neither CAN nor ESP-NOW nor OpenHaldex. Host test for the bytes:
+`test/host/osmo_proto_test.cpp`. The same method woke an Action 5 Pro for
+[osmo-action-remote](https://github.com/retweakeverything/osmo-action-remote)
+(camera firmware 01.04.08.10 or later); not tried on an Action 6 yet.
+
 ## API
 
 No access point in the car build (`ENABLE_WEB_AP 0`), so the radio stays free
@@ -177,6 +195,7 @@ for ESP-NOW and the hotspot. The same JSON API runs over:
 | `POST /api/sniff?s=15` | count CAN ids on the bus |
 | `GET /api/events`, `POST /api/events/clear` | gear/ignition changes (ring of 256) |
 | `POST /api/haldex/bluetooth` | wake OpenHaldex's Bluetooth (above) |
+| `POST /api/camera/find`, `POST /api/camera/wake` | wake an Osmo camera (above) |
 | `GET /api/crash` | last crash trace, kept across resets |
 
 ## Parked sleep (`src/power.cpp`)

@@ -8,6 +8,7 @@
 #include "espnow_rx.h"
 #include "mmi_link.h"
 #include "obd_can.h"
+#include "osmo_wake.h"
 #include "power.h"
 #include "pt_listen.h"
 #include "rc_ble.h"
@@ -148,6 +149,14 @@ void apiDispatch(const String& method, const String& path, const String& query, 
     doc["ok"] = true;
     doc["id"] = id;
     finish(doc, out);
+    return;
+  }
+  if (method == "POST" && (path == "/api/camera/find" || path == "/api/camera/wake")) {
+    JsonDocument in;
+    deserializeJson(in, body);
+    const JsonObject root = doc.to<JsonObject>();
+    const int code = path == "/api/camera/find" ? osmoFind(in["name"] | "", root) : osmoWake(in["address"] | "", root);
+    finish(doc, out, code);
     return;
   }
   if (path == "/api/wifi") {
