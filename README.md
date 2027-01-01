@@ -181,8 +181,8 @@ It touches neither CAN nor ESP-NOW nor OpenHaldex. Host test for the bytes:
 `test/host/osmo_proto_test.cpp`. The same method woke an Action 5 Pro for
 [osmo-action-remote](https://github.com/retweakeverything/osmo-action-remote)
 (camera firmware 01.04.08.10 or later). On a real Action 6 six broadcasts of
-0.1.38 did nothing; that version never connected to the camera. Not known yet
-whether 0.1.39 wakes it.
+0.1.38 did nothing; that version never connected to the camera. 0.1.39 does and
+wakes it (app's test page, Jan 1, 2027).
 
 ## API
 
