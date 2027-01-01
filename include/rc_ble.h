@@ -20,4 +20,8 @@ void rcBleOnCanFrame(const twai_message_t& frame);
 bool rcBleAppSubscribed();
 bool rcBleRaceChronoSubscribed();
 
+bool rcBleRunning();
+// Sets our own advertising data and starts advertising.
+bool rcBleAdvertise();
+
 void rcBleWriteStatusJson(JsonObject out);

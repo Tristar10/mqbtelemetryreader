@@ -607,15 +607,7 @@ bool startBle() {
     return false;
   }
 
-  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
-  NimBLEAdvertisementData data;
-  data.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
-  data.addServiceUUID(NimBLEUUID(kRaceChronoServiceUuid));
-  data.addServiceUUID(NimBLEUUID(kEngineServiceUuid));  // 25 of 31 bytes; name is in the scan response
-  NimBLEAdvertisementData scan;
-  scan.setName(kDeviceName);
-  adv->enableScanResponse(true);
-  if (!adv->setAdvertisementData(data) || !adv->setScanResponseData(scan) || !adv->start()) {
+  if (!rcBleAdvertise()) {
     g_status = "advertising failed";
     return false;
   }
@@ -627,6 +619,21 @@ bool startBle() {
 }
 
 }  // namespace
+
+// Also after osmo_wake.cpp borrowed the advertising.
+bool rcBleAdvertise() {
+  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+  NimBLEAdvertisementData data;
+  data.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+  data.addServiceUUID(NimBLEUUID(kRaceChronoServiceUuid));
+  data.addServiceUUID(NimBLEUUID(kEngineServiceUuid));  // 25 of 31 bytes; name is in the scan response
+  NimBLEAdvertisementData scan;
+  scan.setName(kDeviceName);
+  adv->enableScanResponse(true);
+  return adv->setAdvertisementData(data) && adv->setScanResponseData(scan) && adv->start();
+}
+
+bool rcBleRunning() { return g_running; }
 
 void rcBleInit() {
   if (g_queue) {
