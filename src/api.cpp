@@ -151,11 +151,13 @@ void apiDispatch(const String& method, const String& path, const String& query, 
     finish(doc, out);
     return;
   }
-  if (method == "POST" && (path == "/api/camera/find" || path == "/api/camera/wake")) {
+  if (method == "POST" && (path == "/api/camera/find" || path == "/api/camera/sleep" || path == "/api/camera/wake")) {
     JsonDocument in;
     deserializeJson(in, body);
     const JsonObject root = doc.to<JsonObject>();
-    const int code = path == "/api/camera/find" ? osmoFind(in["name"] | "", root) : osmoWake(in["address"] | "", root);
+    const int code = path == "/api/camera/find"    ? osmoFind(in["name"] | "", root)
+                     : path == "/api/camera/sleep" ? osmoSleep(in["address"] | "", root)
+                                                   : osmoWake(in["address"] | "", in["keep"] | false, root);
     finish(doc, out, code);
     return;
   }

@@ -6,7 +6,7 @@ OpenHaldex iOS app and the Audi Virtual Cockpit.
 
 - Car: Audi 8S TT, Simos18.10 engine ECU, DQ381 S tronic.
 - Board: LilyGo T-2CAN (ESP32-S3, 16 MB flash, 8 MB PSRAM).
-- Version: `include/version.h` (0.1.38 at the time of writing).
+- Version: `include/version.h` (0.1.39 at the time of writing).
 
 ## How it fits together
 
@@ -158,21 +158,31 @@ OpenHaldex to turn its own Bluetooth on (OHC1, resent every 250 ms for up to
 
 ### Osmo camera (`src/osmo_wake.cpp`)
 
-The app can put a DJI Osmo Action to sleep but can't wake it: the camera
+The app can't wake a sleeping DJI Osmo Action by itself: the camera
 listens for a broadcast from a fixed (public) Bluetooth address, which phones
 don't have. This board sends it when the app asks.
 
 - `POST /api/camera/find {"name":"OsmoAction6-XXXX"}`: scans up to 8 s for the
   camera (blank name: the strongest) and returns its address. The camera must be
   on and not connected. 409 while RaceChrono or a track session gets live data.
-- `POST /api/camera/wake {"address":"AA:BB:CC:DD:EE:FF"}`: for 3 s our
-  advertising carries "WKP" and the camera's address instead of our own data.
-  Connections stay up. DJI: only within 30 minutes of falling asleep.
+- `POST /api/camera/sleep {"address":"AA:BB:CC:DD:EE:FF"}`: connects to the
+  camera as a remote (DJI's R SDK, service FFF0) and puts it to sleep. DJI: a
+  camera wakes only for a remote that was connected to it recently. The camera
+  must be on and not connected; it may ask once on its screen (30 s). The
+  connection stays up, and nothing is sent on it while the camera sleeps.
+- `POST /api/camera/wake {"address":"AA:BB:CC:DD:EE:FF","keep":true}`: for 3 s our
+  advertising carries "WKP" and the camera's address instead of our own data,
+  then up to 3 s of listening. `awake`: the camera said so. `linked`: still
+  connected to it. `came`: the camera connected to us. Without `keep` our
+  connection to the camera ends first. DJI: only within 30 minutes of falling
+  asleep.
 
 It touches neither CAN nor ESP-NOW nor OpenHaldex. Host test for the bytes:
 `test/host/osmo_proto_test.cpp`. The same method woke an Action 5 Pro for
 [osmo-action-remote](https://github.com/retweakeverything/osmo-action-remote)
-(camera firmware 01.04.08.10 or later); not tried on an Action 6 yet.
+(camera firmware 01.04.08.10 or later). On a real Action 6 six broadcasts of
+0.1.38 did nothing; that version never connected to the camera. Not known yet
+whether 0.1.39 wakes it.
 
 ## API
 
@@ -195,7 +205,7 @@ for ESP-NOW and the hotspot. The same JSON API runs over:
 | `POST /api/sniff?s=15` | count CAN ids on the bus |
 | `GET /api/events`, `POST /api/events/clear` | gear/ignition changes (ring of 256) |
 | `POST /api/haldex/bluetooth` | wake OpenHaldex's Bluetooth (above) |
-| `POST /api/camera/find`, `POST /api/camera/wake` | wake an Osmo camera (above) |
+| `POST /api/camera/find`, `/sleep`, `/wake` | wake an Osmo camera (above) |
 | `GET /api/crash` | last crash trace, kept across resets |
 
 ## Parked sleep (`src/power.cpp`)
